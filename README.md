@@ -72,8 +72,14 @@ default to `"all"`, every competition. Ids are ESPN's, as strings.
 |---|---|
 | `get_teams(league)` | the league's clubs this season |
 | `get_standings(league, season=None)` | the league table |
-| `get_scoreboard(league="all", day=None)` | the matches on a day, with their scores |
+| `get_scoreboard(league="all", day=None, limit=1000)` | the matches on a day, with their scores (see below) |
 | `get_news(league="all")` | ESPN's latest stories |
+
+ESPN caps a scoreboard at `limit` matches, 1,000 at most (`SCOREBOARD_LIMIT`, the default). Left
+to itself ESPN returns 100, which a busy Saturday across every competition passes (213 matches on
+24 August 2024), and above 1,000 it ignores the limit and returns 25, so a larger limit raises
+`ValueError`. ESPN gives no total: a scoreboard that comes back full may have been cut short, and
+is logged as a warning (logger `espn_football.client`). Ask per league to be sure of every match.
 
 ### Clubs
 

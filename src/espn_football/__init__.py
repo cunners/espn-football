@@ -2,7 +2,15 @@
 league tables, scoreboards, news, and each match in full (line-ups, commentary, stats, every play),
 for any club or league ESPN covers."""
 
-from espn_football.client import ALL, BASE_URL, CORE_URL, STANDINGS_URL, ESPNFootball, __version__
+from espn_football.client import (
+    ALL,
+    BASE_URL,
+    CORE_URL,
+    SCOREBOARD_LIMIT,
+    STANDINGS_URL,
+    ESPNFootball,
+    __version__,
+)
 from espn_football.exceptions import (
     ESPNFootballConnectionError,
     ESPNFootballError,
@@ -37,6 +45,7 @@ __all__ = [
     "BASE_URL",
     "CORE_URL",
     "MATCH_PARTS",
+    "SCOREBOARD_LIMIT",
     "STANDINGS_URL",
     "Card",
     "Competition",

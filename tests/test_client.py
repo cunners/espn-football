@@ -9,6 +9,7 @@ from payloads import match_details, schedule, schedule_event, team
 from espn_football import (
     BASE_URL,
     MATCH_PARTS,
+    SCOREBOARD_LIMIT,
     ESPNFootball,
     ESPNFootballConnectionError,
     ESPNFootballNotFoundError,
@@ -70,7 +71,7 @@ def recording(seen: list[httpx.URL], payload: dict[str, Any]) -> ESPNFootball:
         (
             lambda e: e.get_scoreboard("eng.2", date(2026, 12, 8)),
             f"{BASE_URL}/eng.2/scoreboard",
-            {"dates": "20261208"},
+            {"dates": "20261208", "limit": "1000"},
         ),
         (
             lambda e: e.get_standings("eng.2", season=2010),
@@ -87,6 +88,33 @@ def test_each_method_asks_espn_for_its_data(
     assert call(recording(seen, {"ok": True})) == {"ok": True}, "ESPN's JSON as it is"
     assert str(seen[0].copy_with(query=None)) == url
     assert dict(seen[0].params) == params
+
+
+def test_a_scoreboard_asks_for_espn_s_most_matches_by_default() -> None:
+    seen: list[httpx.URL] = []
+    recording(seen, {"events": []}).get_scoreboard()
+    assert dict(seen[0].params) == {"limit": str(SCOREBOARD_LIMIT)}, "ESPN's own default is 100"
+
+
+def test_a_scoreboard_takes_a_smaller_limit() -> None:
+    seen: list[httpx.URL] = []
+    recording(seen, {"events": []}).get_scoreboard(limit=50)
+    assert seen[0].params["limit"] == "50"
+
+
+@pytest.mark.parametrize("limit", [0, SCOREBOARD_LIMIT + 1])
+def test_a_limit_espn_would_ignore_is_refused(limit: int) -> None:
+    with pytest.raises(ValueError, match="limit must be 1 to 1000"):
+        recording([], {"events": []}).get_scoreboard(limit=limit)
+
+
+def test_a_full_scoreboard_warns_it_may_be_cut_short(caplog: pytest.LogCaptureFixture) -> None:
+    full = {"events": [{"id": str(n)} for n in range(3)]}
+    assert len(recording([], full).get_scoreboard(day=date(2024, 8, 24), limit=3)["events"]) == 3
+    assert "may be more" in caplog.text
+    caplog.clear()
+    recording([], full).get_scoreboard(limit=4)
+    assert caplog.text == "", "room to spare: nothing cut"
 
 
 def test_a_match_part_is_one_part_of_its_details() -> None:
