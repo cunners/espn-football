@@ -44,7 +44,7 @@ class Transport:
                     raise ESPNFootballConnectionError(f"ESPN unreachable: {error}") from error
                 self._wait(attempt, f"{url}: {error}")
                 continue
-            if _retryable(response) and not last:
+            if _retryable(response) and not _not_found(response) and not last:
                 self._wait(attempt, f"{url}: HTTP {response.status_code}")
                 continue
             return _json(response, url, params)
@@ -60,10 +60,28 @@ def _retryable(response: httpx.Response) -> bool:
     return response.status_code == 429 or response.status_code >= 500
 
 
+ESPN_NOT_FOUND = 2404
+"""The code ESPN puts in a 500's body when what was asked for doesn't exist (an unknown club's
+schedule): `{"code": 2404, "detail": "http error: not found"}`."""
+
+
+def _not_found(response: httpx.Response) -> bool:
+    """A 404, or a server error whose body says not found."""
+    if response.status_code == 404:
+        return True
+    if response.status_code < 500:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("code") == ESPN_NOT_FOUND
+
+
 def _json(response: httpx.Response, url: str, params: Mapping[str, str] | None) -> dict[str, Any]:
     """The response's JSON object, or the error it stands for."""
     status = response.status_code
-    if status == 404:
+    if _not_found(response):
         raise ESPNFootballNotFoundError(f"ESPN has no {url} {dict(params or {})}", response)
     if status == 429:
         raise ESPNFootballTooManyRequestsError(f"ESPN answered 429 for {url}", response)

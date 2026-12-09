@@ -163,6 +163,28 @@ def test_team_reads_one_club() -> None:
     assert client(handler).team("369").name == "Home Town"
 
 
+def test_an_unknown_team_is_an_empty_object_raw_and_not_found_typed() -> None:
+    """ESPN answers an unknown club's id with HTTP 200 and `{}`, not a 404."""
+    espn = recording([], {})
+    assert espn.get_team("999999") == {}
+    with pytest.raises(ESPNFootballNotFoundError, match="no team 999999"):
+        espn.team("999999")
+
+
+def test_espns_not_found_code_in_a_server_error_is_not_found_and_not_retried() -> None:
+    """ESPN answers an unknown club's schedule with HTTP 500 and code 2404."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(500, json={"code": 2404, "detail": "http error: not found"})
+
+    with pytest.raises(ESPNFootballNotFoundError):
+        client(handler, retries=2).schedule("999999")
+    assert calls == 1
+
+
 def test_an_unknown_match_is_not_found() -> None:
     handler = lambda request: httpx.Response(404, json={"code": 404})  # noqa: E731
     with pytest.raises(ESPNFootballNotFoundError):

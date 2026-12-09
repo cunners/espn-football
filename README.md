@@ -226,16 +226,39 @@ was called that season ("English Carling Cup" in 2009/10), `stage` the round ("S
 
 ### Errors
 
-Everything raised is an `ESPNFootballError`:
+Everything the package raises is an `ESPNFootballError`; nothing else escapes, whatever ESPN
+sends. `ValueError` is raised only for arguments the caller got wrong (a scoreboard `limit` out
+of range).
 
 | Error | When |
 |---|---|
-| `ESPNFootballConnectionError` | ESPN unreachable, or an HTTP error (`.response` holds it) |
-| `ESPNFootballNotFoundError` | no such match or team (404) |
+| `ESPNFootballNotFoundError` | no such match, club or squad (see below) |
 | `ESPNFootballTooManyRequestsError` | rate limited (429) |
-| `ESPNFootballParseError` | ESPN's data changed shape: update this package |
+| `ESPNFootballConnectionError` | ESPN unreachable, or any other HTTP error (`.response` holds it) |
+| `ESPNFootballParseError` | ESPN's data isn't shaped as expected: ESPN has probably changed it, and the message names the field |
 
-Network errors, rate limits and server errors are retried first (`retries`, above).
+The not-found and rate-limit errors are connection errors too, so `except
+ESPNFootballConnectionError` catches all three. Network errors, rate limits and server errors are
+retried first (`retries`, above); not found is never retried.
+
+**How ESPN says "no such thing"** varies by endpoint, and the client handles each:
+
+| Asked for | ESPN answers | `get_*` method | Typed method |
+|---|---|---|---|
+| an unknown club (`get_team`, `team`) | 200 with `{}` | returns `{}` | raises `ESPNFootballNotFoundError` |
+| an unknown club's schedule | 500 with `{"code": 2404}` | raises `ESPNFootballNotFoundError` | the same |
+| an unknown match, or squad | 404 | raises `ESPNFootballNotFoundError` | the same |
+| an unknown league (`teams`, scoreboard, standings) | 404 or 400 | raises `ESPNFootballNotFoundError` (404) or `ESPNFootballConnectionError` (400) | the same |
+
+So with a raw `get_team`, check for an empty answer (`if not espn.get_team(team_id): ...`); the
+typed methods never return a model built from an empty answer.
+
+**Parsing:** `parse_team`, `parse_teams`, `parse_schedule`, `parse_fixture` and `parse_match`
+return a model or raise `ESPNFootballParseError`, for any input. A required field that's missing
+or of the wrong type (a club's id, a match's competitors, a shoot-out score that isn't a whole
+number) raises it, naming the field. An optional one that's missing, `null` or unreadable is
+read as None, and an optional list that's `null` or holds things other than objects (notes,
+logos, key events, per-half scores) is read without them.
 
 ## Develop
 

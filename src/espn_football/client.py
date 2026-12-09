@@ -14,7 +14,7 @@ from typing import Any, Self
 
 import httpx
 
-from espn_football.exceptions import ESPNFootballParseError
+from espn_football.exceptions import ESPNFootballNotFoundError, ESPNFootballParseError
 from espn_football.models import Fixture, Match, Team
 from espn_football.parse import (
     MATCH_PARTS,
@@ -139,7 +139,8 @@ class ESPNFootball:
     # Clubs
 
     def get_team(self, team_id: str, league: str = ALL) -> dict[str, Any]:
-        """One club: its names, badges, colours and current record."""
+        """One club: its names, badges, colours and current record. ESPN answers an unknown
+        club with HTTP 200 and an empty object, returned here as `{}`."""
         return self._get(f"/{league}/teams/{team_id}")
 
     def get_squad(self, team_id: str, league: str) -> dict[str, Any]:
@@ -238,7 +239,11 @@ class ESPNFootball:
         return parse_teams(self.get_teams(league))
 
     def team(self, team_id: str, league: str = ALL) -> Team:
+        """A club. ESPN answers an unknown club with an empty object, not a 404: that raises
+        `ESPNFootballNotFoundError` here (`get_team` returns the `{}` as it is)."""
         payload = self.get_team(team_id, league)
+        if not payload:
+            raise ESPNFootballNotFoundError(f"ESPN has no team {team_id} (it answered {{}})")
         if not isinstance(payload.get("team"), dict):
             raise ESPNFootballParseError("team: no 'team'")
         return parse_team(payload["team"])

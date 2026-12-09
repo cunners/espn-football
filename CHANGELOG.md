@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 (2026-12-09)
+
+- Every error raised is an `ESPNFootballError`. A shoot-out score that isn't a whole number raised `ValueError`, and a `null` list (a league's teams, a match's competitors) or a wrongly-typed field raised `TypeError` or `AttributeError`: required fields now raise `ESPNFootballParseError` naming the field, optional ones are read as None or left out, and the public parsers turn any other shape error into an `ESPNFootballParseError`.
+- `team()` raises `ESPNFootballNotFoundError` for an unknown club: ESPN answers it with HTTP 200 and `{}` (which `get_team` returns as it is).
+- ESPN's not-found code in a server error (`500` with `{"code": 2404}`, for an unknown club's schedule) raises `ESPNFootballNotFoundError` at once instead of being retried and raised as a connection error.
+- README: what's raised when, and how ESPN answers for things that don't exist.
+
 ## 0.1.2 (2026-12-09)
 
 - Published to PyPI: `pip install espn-football`.

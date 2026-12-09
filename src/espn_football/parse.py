@@ -1,9 +1,14 @@
 """Turning ESPN's JSON into the typed models. ESPN's feed is unofficial and changes without notice:
-everything that reads its shape is here, so a change is fixed in one place. Anything required that's
-missing raises `ESPNFootballParseError` naming it; anything optional is read as None."""
+everything that reads its shape is here, so a change is fixed in one place.
 
+The guarantee: the public `parse_*` functions return a model or raise `ESPNFootballParseError`,
+whatever they're given. Anything required that's missing or of the wrong type raises it, naming
+the field; anything optional that's missing or unreadable is read as None (or left out of a
+list). An unforeseen shape is caught at the boundary (`_boundary`) and raised the same way."""
+
+import functools
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -56,10 +61,30 @@ _CUP_SLUGS = frozenset(
 )
 
 
+def _boundary[**P, R](what: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """Keeps a public parser's promise: any error reading an unforeseen shape becomes an
+    `ESPNFootballParseError` naming what was being read."""
+
+    def wrap(parse: Callable[P, R]) -> Callable[P, R]:
+        @functools.wraps(parse)
+        def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
+            try:
+                return parse(*args, **kwargs)
+            except ESPNFootballParseError:
+                raise
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+                raise ESPNFootballParseError(f"{what}: unexpected shape ({error})") from error
+
+        return guarded
+
+    return wrap
+
+
+@_boundary("team")
 def parse_team(data: Json) -> Team:
     """A club, from any of ESPN's team objects."""
     team_id = str(_need(data, "id", "team"))
-    logos = {_rel(logo): str(logo["href"]) for logo in data.get("logos") or () if logo.get("href")}
+    logos = {_rel(logo): str(logo["href"]) for logo in _items(data, "logos") if logo.get("href")}
     return Team(
         id=team_id,
         name=str(data.get("displayName") or data.get("name") or _need(data, "location", "team")),
@@ -70,23 +95,22 @@ def parse_team(data: Json) -> Team:
     )
 
 
+@_boundary("teams")
 def parse_teams(payload: Json) -> list[Team]:
     """The clubs of a league, from `/{league}/teams`."""
-    try:
-        entries = payload["sports"][0]["leagues"][0]["teams"]
-    except (KeyError, IndexError, TypeError) as error:
-        raise ESPNFootballParseError("teams: no sports[0].leagues[0].teams") from error
+    sport = _first(_need(payload, "sports", "teams"), "teams sports")
+    league = _first(_need(sport, "leagues", "teams sport"), "teams leagues")
+    entries = _list(league, "teams", "teams league")
     return [parse_team(_need(entry, "team", "teams entry")) for entry in entries]
 
 
+@_boundary("schedule")
 def parse_schedule(payload: Json) -> list[Fixture]:
     """A team's matches, from `/all/teams/{id}/schedule`, in ESPN's order."""
-    events = payload.get("events")
-    if not isinstance(events, list):
-        raise ESPNFootballParseError("schedule: no events list")
-    return [parse_fixture(event) for event in events]
+    return [parse_fixture(event) for event in _list(payload, "events", "schedule")]
 
 
+@_boundary("fixture")
 def parse_fixture(event: Json) -> Fixture:
     """One match as a schedule lists it."""
     competition = _first(_need(event, "competitions", "event"), "event competitions")
@@ -99,7 +123,7 @@ def parse_fixture(event: Json) -> Fixture:
         competition=_competition(
             slug=str(_need(_need(event, "league", "event"), "slug", "event league")),
             season_name=str(_need(season, "displayName", "event season")),
-            stage=(event.get("seasonType") or {}).get("name"),
+            stage=_text(_map(event.get("seasonType")).get("name")),
         ),
         home=home,
         away=away,
@@ -111,6 +135,7 @@ def parse_fixture(event: Json) -> Fixture:
     )
 
 
+@_boundary("match")
 def parse_match(details: Json) -> Match:
     """One match, from its details (`get_match_details`) or just the parts in `MATCH_PARTS`."""
     header = _need(details, "header", "match details")
@@ -125,7 +150,7 @@ def parse_match(details: Json) -> Match:
     season_name, stage = _season_and_stage(
         str(_need(_need(header, "season", "header"), "name", "header season"))
     )
-    game_info = details.get("gameInfo") or {}
+    game_info = _map(details.get("gameInfo"))
     half_time, full_time, after_extra_time = _stage_scores(competition, home, away, goals, finish)
     return Match(
         id=str(_need(competition, "id", "header competition")),
@@ -197,6 +222,8 @@ def _status(
     competition: Json, notes: Sequence[str], goals: Sequence[Goal] = ()
 ) -> tuple[Status, Finish]:
     kind = _need(_need(competition, "status", "competition"), "type", "status")
+    if not isinstance(kind, Mapping):
+        raise ESPNFootballParseError(f"status: 'type' isn't an object: {kind!r}")
     name, state = str(kind.get("name", "")), str(kind.get("state", ""))
     status: Status
     if "POSTPONED" in name:
@@ -209,10 +236,9 @@ def _status(
         status = cast(
             Status, {"pre": "scheduled", "in": "in_progress", "post": "final"}.get(state, "unknown")
         )
-    shootout = any(c.get("shootoutScore") is not None for c in competition.get("competitors", ()))
-    periods = max(
-        (len(c.get("linescores") or ()) for c in competition.get("competitors", ())), default=0
-    )
+    competitors = _items(competition, "competitors")
+    shootout = any(c.get("shootoutScore") is not None for c in competitors)
+    periods = max((len(_items(c, "linescores")) for c in competitors), default=0)
     finish: Finish
     if name.endswith("_PEN") or shootout or any(_PENALTIES_NOTE.search(n) for n in notes):
         finish = "penalties"
@@ -230,13 +256,12 @@ def _status(
 
 def _sides(competition: Json, status: Status) -> tuple[Side, Side]:
     by_side: dict[str, Side] = {}
-    for competitor in _need(competition, "competitors", "competition"):
+    for competitor in _list(competition, "competitors", "competition"):
         side = str(_need(competitor, "homeAway", "competitor"))
-        shootout = competitor.get("shootoutScore")
         by_side[side] = Side(
             team=parse_team(_need(competitor, "team", "competitor")),
             score=None if status == "scheduled" else _int(competitor.get("score")),
-            penalties=None if shootout is None else int(shootout),
+            penalties=_count_of(competitor.get("shootoutScore"), f"{side} shootoutScore"),
         )
     if set(by_side) != {"home", "away"}:
         raise ESPNFootballParseError(f"competition: sides {sorted(by_side)}, not home and away")
@@ -251,10 +276,10 @@ def _stage_scores(
     if home.score is None or away.score is None:
         return None, None, None
     periods = {}
-    for competitor in competition.get("competitors", ()):
+    for competitor in _items(competition, "competitors"):
         lines = [
             _int(line.get("displayValue", line.get("value")))
-            for line in competitor.get("linescores") or ()
+            for line in _items(competitor, "linescores")
         ]
         periods[competitor.get("homeAway")] = [n or 0 for n in lines]
     home_lines, away_lines = periods.get("home", []), periods.get("away", [])
@@ -278,10 +303,8 @@ def _count(goals: Sequence[Goal], home_id: str, away_id: str, last_period: int) 
 
 def _key_events(details: Json, competition: Json) -> list[Json]:
     """ESPN's key events (goals, cards…), or for older matches the competition's details."""
-    events = details.get("keyEvents")
-    if isinstance(events, list) and events:
-        return [e for e in events if not e.get("shootout")]
-    return [e for e in competition.get("details") or () if not e.get("shootout")]
+    events = _items(details, "keyEvents") or _items(competition, "details")
+    return [e for e in events if not e.get("shootout")]
 
 
 def _scoring(event: Json) -> bool:
@@ -325,21 +348,21 @@ def _card(event: Json, short: Mapping[str, str]) -> Card | None:
 
 
 def _slug(event: Json) -> str:
-    kind = event.get("type") or {}
-    return f"{kind.get('type', '')} {kind.get('text', '')}".lower()
+    kind = _map(event.get("type"))
+    return f"{kind.get('type') or ''} {kind.get('text') or ''}".lower()
 
 
 def _player(event: Json) -> str | None:
-    for participant in event.get("participants") or ():
-        athlete = participant.get("athlete") or {}
+    for participant in _items(event, "participants"):
+        athlete = _map(participant.get("athlete"))
         if athlete.get("displayName"):
             return str(athlete["displayName"])
     return None
 
 
 def _athlete_id(event: Json) -> str | None:
-    for participant in event.get("participants") or ():
-        athlete_id = (participant.get("athlete") or {}).get("id")
+    for participant in _items(event, "participants"):
+        athlete_id = _map(participant.get("athlete")).get("id")
         if athlete_id is not None:
             return str(athlete_id)
     return None
@@ -348,16 +371,16 @@ def _athlete_id(event: Json) -> str | None:
 def _short_names(competition: Json) -> dict[str, str]:
     """Players' short names ("J. Ayew") by id: only the competition's details carry them."""
     found: dict[str, str] = {}
-    for detail in competition.get("details") or ():
-        for participant in detail.get("participants") or ():
-            athlete = participant.get("athlete") or {}
+    for detail in _items(competition, "details"):
+        for participant in _items(detail, "participants"):
+            athlete = _map(participant.get("athlete"))
             if athlete.get("id") is not None and athlete.get("shortName"):
                 found[str(athlete["id"])] = str(athlete["shortName"])
     return found
 
 
 def _minute(event: Json) -> Minute:
-    clock = event.get("clock") or {}
+    clock = _map(event.get("clock"))
     found = _MINUTE.match(str(clock.get("displayValue", "")).strip())
     if found:
         minute, added = int(found.group(1)), int(found.group(2)) if found.group(2) else None
@@ -365,7 +388,7 @@ def _minute(event: Json) -> Minute:
         minute, added = int(clock["value"] // 60) + 1, None
     else:
         raise ESPNFootballParseError(f"event: no readable clock in {clock!r}")
-    period = (event.get("period") or {}).get("number")
+    period = _map(event.get("period")).get("number")
     if not isinstance(period, int):
         period = 1 if minute <= 45 else 2 if minute <= 90 else 3 if minute <= 105 else 4
     return Minute(minute=minute, added=added, period=period)
@@ -380,6 +403,45 @@ def _need(data: Any, key: str, where: str) -> Any:
     return data[key]
 
 
+def _list(data: Any, key: str, where: str) -> list[Any]:
+    """A required list."""
+    found = _need(data, key, where)
+    if not isinstance(found, list):
+        raise ESPNFootballParseError(f"{where}: {key!r} isn't a list")
+    return found
+
+
+def _items(data: Json, key: str) -> list[Json]:
+    """An optional list of objects: missing or not a list is empty, and anything in it that
+    isn't an object is left out."""
+    found = data.get(key)
+    return [item for item in found if isinstance(item, Mapping)] if isinstance(found, list) else []
+
+
+def _map(value: Any) -> Json:
+    """An optional object: anything else reads as empty."""
+    return cast(Json, value) if isinstance(value, Mapping) else {}
+
+
+def _text(value: Any) -> str | None:
+    return str(value) if isinstance(value, str | int | float) and value != "" else None
+
+
+def _count_of(value: Any, where: str) -> int | None:
+    """A whole number ESPN may leave out (None), but that must be readable when it's there."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        raise ESPNFootballParseError(f"{where}: unreadable {value!r}")
+    try:
+        number = float(value)
+    except ValueError as error:
+        raise ESPNFootballParseError(f"{where}: unreadable {value!r}") from error
+    if not number.is_integer() or number < 0:
+        raise ESPNFootballParseError(f"{where}: unreadable {value!r}")
+    return int(number)
+
+
 def _first(items: Any, where: str) -> Json:
     if not isinstance(items, list) or not items or not isinstance(items[0], Mapping):
         raise ESPNFootballParseError(f"{where}: empty")
@@ -387,7 +449,8 @@ def _first(items: Any, where: str) -> Json:
 
 
 def _rel(logo: Json) -> str:
-    rels: Iterable[str] = logo.get("rel") or ()
+    found = logo.get("rel")
+    rels: Iterable[Any] = found if isinstance(found, list) else ()
     return "dark" if "dark" in rels else "default" if "default" in rels else "other"
 
 
@@ -416,12 +479,12 @@ def _attendance(value: Any) -> int | None:
 def _venue(data: Any) -> Venue | None:
     if not isinstance(data, Mapping) or not data.get("fullName"):
         return None
-    return Venue(name=str(data["fullName"]), city=(data.get("address") or {}).get("city"))
+    return Venue(name=str(data["fullName"]), city=_text(_map(data.get("address")).get("city")))
 
 
 def _notes(competition: Json) -> tuple[str, ...]:
     found = []
-    for note in competition.get("notes") or ():
+    for note in _items(competition, "notes"):
         text = note.get("headline") or note.get("text")
         if text and text not in found:
             found.append(str(text))
