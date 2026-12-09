@@ -3,7 +3,7 @@
 Python wrapper for ESPN's public football (soccer) data, for any club or league ESPN covers:
 clubs and squads, fixtures and results across league and cups, league tables, scoreboards and
 news, and each match in full: the score by stage, goals and cards, line-ups, commentary, team
-stats, odds and every play.
+stats, odds and the play-by-play ESPN supplies.
 
 It has one method per kind of data, returning ESPN's JSON as it is, so you take what you need.
 For the commonest uses there are typed models too: a club's schedule and a match's result.
@@ -158,7 +158,7 @@ part each. Each method is one request: to have several parts from one request, u
 | `get_match_article(event_id, league="all")` | `ARTICLE` | ESPN's match report |
 | `get_broadcasts(event_id, league="all")` | `BROADCASTS` | where it was shown |
 | `get_videos(event_id, league="all")` | `VIDEOS` | highlight videos |
-| `get_plays(event_id, league="all")` | | every play, from ESPN's core API, all pages: `{"count": n, "items": [...]}` |
+| `get_plays(event_id, league="all")` | | the play-by-play ESPN supplies, from its core API, all pages: plays such as passes, shots, tackles and fouls with their minute and players, where ESPN has them. `{"count": n, "items": [...]}` |
 
 ### Parsed
 
@@ -199,7 +199,6 @@ relying on a part):
 | Goals, cards, ground, attendance, line-ups | 2001-02 |
 | Score per half (`linescores`) | 2011-12; before then half and full time are counted from the goals |
 | Text commentary | 2008-09 (the list is there but empty before), not for every match |
-| Every play (`get_plays`) | every touch (about 1,500 a match) for recent seasons; older matches have from a handful to a few hundred |
 | Odds | some matches from 2016-17 |
 | Match report (`ARTICLE`) | some matches only |
 
@@ -270,8 +269,8 @@ are read exactly, however large.
 The client methods that read ESPN's JSON themselves keep the same promise: a scoreboard whose
 `events` isn't a list, or plays whose `items` isn't a list or whose `pageCount` isn't a whole
 number, raise `ESPNFootballParseError`. `get_plays` stops at an empty page and reads at most
-`PLAYS_MAX_PAGES` (10) pages, 10,000 plays: a match with full play-by-play has about 1,500, and
-the most found in 262 recent matches was 1,805. A wrong page count can't make it ask without end.
+`PLAYS_MAX_PAGES` (10) pages, 10,000 plays: the most found in 262 recent matches was 1,805. A
+wrong page count can't make it ask without end.
 
 ## Develop
 
