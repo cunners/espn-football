@@ -1,6 +1,6 @@
 [project]
 name = "espn-football"
-version = "0.1.1"
+version = "0.1.2"
 description = "Python wrapper for ESPN's public football (soccer) data: clubs, squads, fixtures, results, tables, line-ups, commentary and every play"
 readme = "README.md"
 license = "MIT"

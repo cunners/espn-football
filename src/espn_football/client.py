@@ -73,8 +73,9 @@ class ESPNFootball:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         """`retries` is how many more times a request is tried after a network error, a rate
-        limit or a server error (waiting 1 s, then 2 s…). Pass `http` to share a client or to
-        test with `httpx.MockTransport`."""
+        limit or a server error (waiting 1 s, then 2 s…). `timeout` is for the client's own
+        `httpx.Client`. Pass `http` to share a client or to test with `httpx.MockTransport`: give
+        it `base_url=BASE_URL`, and close it yourself (`close()` only closes the client's own)."""
         self._own_http = http is None
         self._http = http or httpx.Client(
             base_url=BASE_URL,
@@ -102,12 +103,12 @@ class ESPNFootball:
     # Leagues
 
     def get_teams(self, league: str) -> dict[str, Any]:
-        """The clubs in a league this season."""
+        """The clubs in a league this season. `league` can't be "all"."""
         return self._get(f"/{league}/teams")
 
     def get_standings(self, league: str, season: int | None = None) -> dict[str, Any]:
         """A league's table. `season` is the year it starts (2026 for 2026-27); None for the
-        current one."""
+        current one. `league` can't be "all"."""
         return self._get(f"{STANDINGS_URL}/{league}/standings", _season(season))
 
     def get_scoreboard(
@@ -149,8 +150,8 @@ class ESPNFootball:
         self, team_id: str, season: int | None = None, fixtures: bool = False, league: str = ALL
     ) -> dict[str, Any]:
         """A club's matches in a season: those played (`fixtures=False`) or those still to
-        play (`fixtures=True`, this season only). `season` is the year it starts (2026 for
-        2026-27); None for the current one."""
+        play (`fixtures=True`: always this season, as ESPN ignores `season` then). `season` is
+        the year it starts (2026 for 2026-27); None for the current one."""
         params = _season(season)
         if fixtures:
             params["fixture"] = "true"

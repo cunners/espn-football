@@ -15,9 +15,9 @@ an `ESPNFootballParseError` naming what's missing, so a fix is usually a small r
 ## Install
 
 ```sh
-uv add "espn-football @ git+https://github.com/cunners/espn-football@v0.1.0"
+uv add espn-football
 # or
-pip install "git+https://github.com/cunners/espn-football@v0.1.0"
+pip install espn-football
 ```
 
 Needs Python 3.12+ and [httpx](https://www.python-httpx.org/).
@@ -35,45 +35,83 @@ with ESPNFootball() as espn:
             fixture.competition.name,
             fixture.competition.stage,
             fixture.home.team.name,
-            fixture.home.score,
+            fixture.home.score,  # None before kick-off
             "-",
             fixture.away.score,
             fixture.away.team.name,
         )
 
-    # Fixtures still to play, and an earlier season (the year it starts).
+    # Fixtures still to play (always this season), and an earlier season (the year it starts).
     upcoming = espn.schedule("369", fixtures=True)
-    old = espn.schedule("369", season=2009)
+    played = [f for f in espn.schedule("369", season=2009) if f.status == "final"]
 
-    # One match in full.
-    match = espn.match(old[0].id)
-    print(match.half_time, match.full_time, match.after_extra_time, match.penalties)
-    for goal in match.goals:
-        print(goal.minute, goal.player, goal.kind)  # 45+4' Jordan Ayew penalty
-    reds = [card for card in match.cards if card.colour == "red"]
+    if played:  # a season can be empty: a club ESPN doesn't cover then, or one not yet started
+        # One match in full.
+        match = espn.match(played[0].id)
+        print(match.half_time, match.full_time, match.after_extra_time, match.penalties)
+        for goal in match.goals:
+            print(goal.minute, goal.player, goal.kind)  # 45+4' Jordan Ayew penalty
+        reds = [card for card in match.cards if card.colour == "red"]
 
-    # A league's clubs, e.g. to find a club's id.
+        # Anything else about it, as ESPN sends it: line-ups, commentary… (None if it has none)
+        line_ups = espn.get_line_ups(match.id)
+        commentary = espn.get_commentary(match.id)
+
+    # A league's clubs, e.g. to find a club's id, and its table.
     clubs = espn.teams("eng.2")
-
-    # Anything else, as ESPN sends it: the table, a match's line-ups and commentary…
     table = espn.get_standings("eng.2")
-    line_ups = espn.get_line_ups(old[0].id)
-    commentary = espn.get_commentary(old[0].id)
+```
+
+## The client
+
+```python
+ESPNFootball(timeout=30.0, retries=2, http=None, sleep=time.sleep)
+```
+
+| Argument | Meaning |
+|---|---|
+| `timeout` | Seconds before a request gives up, for the client's own `httpx.Client`. |
+| `retries` | How many more times a request is tried after a network error, a rate limit (429) or a server error (5xx), waiting 1 s, 2 s, 4 s… between tries: `retries=2` means up to 3 tries. Other errors (404 and other 4xx) are raised at once. |
+| `http` | An `httpx.Client` to use instead of the client's own (see below). |
+| `sleep` | What waits between retries; pass a no-op in tests. |
+
+Use it as a context manager (`with ESPNFootball() as espn:`) or call `espn.close()` when done:
+either closes the client's own `httpx.Client`.
+
+**Bringing your own `httpx.Client`** (to share a connection pool, set proxies or headers, or
+test with `httpx.MockTransport`):
+
+- Give it ESPN's site API as its base URL, `base_url=espn_football.BASE_URL`: most methods ask
+  for paths relative to it. Standings and plays use absolute URLs (`STANDINGS_URL`, `CORE_URL`).
+- `timeout` and the `User-Agent` header are then yours to set; the client sets
+  `follow_redirects=True` on its own.
+- You own its lifecycle: `close()` and leaving the `with` block don't close a client you passed in.
+
+```python
+import httpx
+from espn_football import BASE_URL, ESPNFootball
+
+with httpx.Client(base_url=BASE_URL, timeout=10, follow_redirects=True) as http:
+    espn = ESPNFootball(http=http, retries=0)
+    print(espn.team("369").name)
 ```
 
 ## Methods
 
-Every `get_*` method returns ESPN's JSON as it is. `league` is an ESPN slug (below); most methods
-default to `"all"`, every competition. Ids are ESPN's, as strings.
+Every `get_*` method returns ESPN's JSON as it is (a `dict`, or for a match part whatever ESPN
+has there). Ids are ESPN's, as strings. `league` is an ESPN slug (see Competitions); `"all"`
+(`ALL`) means every competition, and only some of ESPN's endpoints accept it: the column below
+says which. `season` is the year a season starts (2009 for 2009-10); None is the current one.
+`day` is a `datetime.date`.
 
 ### Leagues
 
-| Method | Returns |
-|---|---|
-| `get_teams(league)` | the league's clubs this season |
-| `get_standings(league, season=None)` | the league table |
-| `get_scoreboard(league="all", day=None, limit=1000)` | the matches on a day, with their scores (see below) |
-| `get_news(league="all")` | ESPN's latest stories |
+| Method | `"all"`? | Returns |
+|---|---|---|
+| `get_teams(league)` | no (404) | the league's clubs this season |
+| `get_standings(league, season=None)` | no (400) | the league table |
+| `get_scoreboard(league="all", day=None, limit=1000)` | yes | the matches on `day` (None: today, as ESPN reckons it), with their scores |
+| `get_news(league="all")` | yes | ESPN's latest stories |
 
 ESPN caps a scoreboard at `limit` matches, 1,000 at most (`SCOREBOARD_LIMIT`, the default). Left
 to itself ESPN returns 100, which a busy Saturday across every competition passes (213 matches on
@@ -83,54 +121,100 @@ is logged as a warning (logger `espn_football.client`). Ask per league to be sur
 
 ### Clubs
 
-| Method | Returns |
-|---|---|
-| `get_team(team_id)` | names, badges, colours, current record |
-| `get_squad(team_id, league)` | this season's players (needs a real league, not `"all"`) |
-| `get_schedule(team_id, season=None, fixtures=False)` | a season's results, or (`fixtures=True`) the matches still to play |
+| Method | `"all"`? | Returns |
+|---|---|---|
+| `get_team(team_id, league="all")` | yes | names, badges, colours, current record |
+| `get_squad(team_id, league)` | no (400) | this season's players, in a league the club plays in |
+| `get_schedule(team_id, season=None, fixtures=False, league="all")` | yes | a season's results, or with `fixtures=True` the matches still to play |
+
+With `fixtures=True` ESPN ignores `season`: it always returns the current season's fixtures.
 
 ### A match
 
+Every match method takes `(event_id, league="all")`, and `"all"` finds a match whichever
+competition it's in.
+
 ESPN serves a match as one object. `get_match_details` returns all of it; the others return one
-part each, or None when ESPN has no such part for the match (older matches have no commentary,
-say). Each method is one request: to have several parts from one request, use
-`get_match_parts(event_id, [MatchPart.LINE_UPS, MatchPart.COMMENTARY])`, which returns them under
-ESPN's keys.
+part each. Each method is one request: to have several parts from one request, use
+`get_match_parts(event_id, parts)` (e.g. `[MatchPart.LINE_UPS, MatchPart.COMMENTARY]`).
 
 | Method | `MatchPart` | Returns |
 |---|---|---|
-| `get_match_details(event_id)` | (all) | everything below, and a few flags |
-| `get_match_parts(event_id, parts)` | (any) | the parts asked for, from one request |
-| `get_match_header(event_id)` | `HEADER` | the clubs, the score by period, competition and round, kick-off, status |
-| `get_key_events(event_id)` | `KEY_EVENTS` | goals, cards and substitutions, with their minute |
-| `get_match_info(event_id)` | `INFO` | the ground and the attendance |
-| `get_line_ups(event_id)` | `LINE_UPS` | each side's eleven and substitutes, formation, player stats |
-| `get_commentary(event_id)` | `COMMENTARY` | text commentary |
-| `get_team_stats(event_id)` | `TEAM_STATS` | possession, shots, corners, fouls… |
-| `get_match_leaders(event_id)` | `LEADERS` | each side's leading players |
-| `get_odds(event_id)` | `ODDS` | betting odds |
-| `get_pick_center(event_id)` | `PICK_CENTER` | odds providers' lines |
-| `get_match_standings(event_id)` | `STANDINGS` | the league table shown with the match |
-| `get_last_five_games(event_id)` | `LAST_FIVE_GAMES` | each side's five matches before |
-| `get_season_series(event_id)` | `SEASON_SERIES` | the clubs' other meetings this season |
-| `get_match_news(event_id)` | `NEWS` | stories linked to the match |
-| `get_match_article(event_id)` | `ARTICLE` | ESPN's match report |
-| `get_broadcasts(event_id)` | `BROADCASTS` | where it was shown |
-| `get_videos(event_id)` | `VIDEOS` | highlight videos |
-| `get_plays(event_id)` | | every play (each pass, shot, tackle…), from ESPN's core API: `{"count", "items"}` |
+| `get_match_details(event_id, league="all")` | (all) | everything below, and a few flags |
+| `get_match_parts(event_id, parts, league="all")` | (any) | the parts asked for, from one request |
+| `get_match_header(event_id, league="all")` | `HEADER` | the clubs, the score by period, competition and round, kick-off, status |
+| `get_key_events(event_id, league="all")` | `KEY_EVENTS` | goals, cards and substitutions, with their minute |
+| `get_match_info(event_id, league="all")` | `INFO` | the ground and the attendance |
+| `get_line_ups(event_id, league="all")` | `LINE_UPS` | each side's eleven and substitutes, formation, player stats |
+| `get_commentary(event_id, league="all")` | `COMMENTARY` | text commentary |
+| `get_team_stats(event_id, league="all")` | `TEAM_STATS` | possession, shots, corners, fouls… |
+| `get_match_leaders(event_id, league="all")` | `LEADERS` | each side's leading players |
+| `get_odds(event_id, league="all")` | `ODDS` | betting odds |
+| `get_pick_center(event_id, league="all")` | `PICK_CENTER` | odds providers' lines |
+| `get_match_standings(event_id, league="all")` | `STANDINGS` | the league table shown with the match |
+| `get_last_five_games(event_id, league="all")` | `LAST_FIVE_GAMES` | each side's five matches before |
+| `get_season_series(event_id, league="all")` | `SEASON_SERIES` | the clubs' other meetings this season |
+| `get_match_news(event_id, league="all")` | `NEWS` | stories linked to the match |
+| `get_match_article(event_id, league="all")` | `ARTICLE` | ESPN's match report |
+| `get_broadcasts(event_id, league="all")` | `BROADCASTS` | where it was shown |
+| `get_videos(event_id, league="all")` | `VIDEOS` | highlight videos |
+| `get_plays(event_id, league="all")` | | every play, from ESPN's core API, all pages: `{"count": n, "items": [...]}` |
 
 ### Parsed
 
 | Method | Returns |
 |---|---|
-| `teams(league)` | `list[Team]` |
-| `team(team_id)` | `Team` |
-| `schedule(team_id, season=None, fixtures=False)` | `list[Fixture]`, oldest first |
-| `match(event_id)` | `Match` |
+| `teams(league)` | `list[Team]` (`league` can't be `"all"`) |
+| `team(team_id, league="all")` | `Team` |
+| `schedule(team_id, season=None, fixtures=False, league="all")` | `list[Fixture]`, oldest first |
+| `match(event_id, league="all")` | `Match` |
 
 `match` reads only the parts in `MATCH_PARTS` (the header, key events and info). To store
 matches compactly and parse them later, keep `get_match_parts(event_id, MATCH_PARTS)` and pass
 it to `parse_match`.
+
+## What you can rely on
+
+### A part ESPN doesn't have
+
+ESPN leaves parts out of a match it has nothing for (no odds for older matches, no report for
+most). The two ways of asking say so differently:
+
+- `get_match_parts` **omits the key**: `"odds" in parts` is False. A part ESPN sends as `null`
+  is kept, as None.
+- The single-part methods (`get_odds`…) **return None** either way: absent and `null` look the
+  same.
+- A part being there doesn't mean it has anything in it: older matches often have an empty
+  commentary list.
+
+### Older matches
+
+ESPN's history goes back a long way, but it thins out, unevenly from match to match. What
+sampling English league matches found (coverage differs by league and club, so check before
+relying on a part):
+
+| | Found from |
+|---|---|
+| Schedules (results by season) | 2001-02 |
+| Goals, cards, ground, attendance, line-ups | 2001-02 |
+| Score per half (`linescores`) | 2011-12; before then half and full time are counted from the goals |
+| Text commentary | 2008-09 (the list is there but empty before), not for every match |
+| Every play (`get_plays`) | every touch (about 1,500 a match) for recent seasons; older matches have from a handful to a few hundred |
+| Odds | some matches from 2016-17 |
+| Match report (`ARTICLE`) | some matches only |
+
+### Scores in the typed models
+
+- `Side.score` is None before kick-off (`status == "scheduled"`). While a match is
+  `in_progress` it is ESPN's live score. For `postponed`, `cancelled`, `abandoned` and `unknown`
+  it is whatever ESPN sends: don't rely on it.
+- `Match.half_time` and `full_time` are None when either side's score is. For matches before
+  ESPN had per-half scores they are counted from the goals, so they are only as complete as
+  ESPN's goal list.
+- `full_time` is after 90 minutes, `after_extra_time` after 120 (None without extra time) and
+  `penalties` the shoot-out (None without one); `finish` says which (`regular`, `extra_time`,
+  `penalties`), and is None until the match is `final`.
+- `Fixture.attendance` and `venue` are None when ESPN doesn't give them.
 
 ### Competitions
 
@@ -139,13 +223,6 @@ One, `eng.fa` FA Cup, `eng.league_cup` League Cup, `club.friendly` friendlies. `
 was called that season ("English Carling Cup" in 2009/10), `stage` the round ("Second Round",
 "Promotion Semifinals"; None in a league's regular season) and `kind` one of `league`, `cup`,
 `friendly` or `other`.
-
-### Scores
-
-`Match.full_time` is after 90 minutes, `after_extra_time` after 120 (None without extra time) and
-`penalties` the shoot-out (None without one); `finish` says which (`regular`, `extra_time`,
-`penalties`). For older matches ESPN has no score per period: half and full time are then counted
-from the goals.
 
 ### Errors
 
@@ -158,7 +235,7 @@ Everything raised is an `ESPNFootballError`:
 | `ESPNFootballTooManyRequestsError` | rate limited (429) |
 | `ESPNFootballParseError` | ESPN's data changed shape: update this package |
 
-Network errors, rate limits and server errors are retried (`retries=2` by default).
+Network errors, rate limits and server errors are retried first (`retries`, above).
 
 ## Develop
 
@@ -175,12 +252,18 @@ shape, add the new shape to the payload builders, fix `parse.py`, and release.
 Bump `version` in `pyproject.toml`, add a line to `CHANGELOG.md`, then tag:
 
 ```sh
-git tag v0.1.1 && git push origin v0.1.1
+git tag v0.1.2 && git push origin v0.1.2
 ```
 
-The release workflow checks and builds it and publishes a GitHub release; projects pinned to a
-tag update to the new one.
+The release workflow checks and builds it, publishes it to
+[PyPI](https://pypi.org/project/espn-football/) (trusted publishing from the `pypi` environment:
+no token is stored) and creates a GitHub release.
 
 ## Licence
 
-MIT. Not affiliated with ESPN; the data and badges are ESPN's and the clubs'.
+MIT. Not affiliated with, endorsed by or connected to ESPN; the data and badges are ESPN's and
+the clubs'.
+
+This package is for personal, non-commercial use. It reads ESPN's public but undocumented feed,
+and you are responsible for using it in line with ESPN's terms of use. Keep requests modest:
+the client identifies itself and backs off when ESPN limits it.
