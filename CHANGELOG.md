@@ -5,6 +5,7 @@
 - Stage scores are only given when ESPN's data establishes them and the stage is over. A finished match without extra time has its final score as `full_time` even when ESPN's goal list is incomplete; goals that don't account for the score, and per-period scores that don't add up to it, are no longer used. A shoot-out straight after 90 minutes no longer gives an `after_extra_time` score (Copa América 2024: Argentina–Ecuador): ESPN sends zero scores for both periods of extra time in any match decided on penalties, so extra time now counts as played only when something happened in it (a key event in period 3 or 4, such as the start of the goalless extra time in the 2022 FA Cup final, a score in it, or an after-extra-time status or note), and a live match has no `full_time` until the second half is over (one at half time had one).
 - A per-period score sent as `null` keeps its place: it was left out, moving the periods after it one earlier, so a match with both first-half scores `null` and a 1–0 second half reported `half_time` 1–0. Such a half is now None unless the goals account for it, and `null` slots no longer count towards extra time.
 - `get_plays` and the package description no longer claim every play or every touch: they describe the play-by-play as ESPN supplies it.
+- README: the example now fetches a match's details once and reads the typed match (`parse_match`), line-ups and commentary from them; it fetched the same details three times (`match`, `get_line_ups`, `get_commentary`).
 
 ## 0.2.0 (2026-12-09)
 

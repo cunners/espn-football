@@ -25,7 +25,7 @@ Needs Python 3.12+ and [httpx](https://www.python-httpx.org/).
 ## Use
 
 ```python
-from espn_football import ESPNFootball
+from espn_football import ESPNFootball, MatchPart, parse_match
 
 with ESPNFootball() as espn:
     # A club's results this season (any competition), oldest first. 369 is Middlesbrough.
@@ -46,16 +46,19 @@ with ESPNFootball() as espn:
     played = [f for f in espn.schedule("369", season=2009) if f.status == "final"]
 
     if played:  # a season can be empty: a club ESPN doesn't cover then, or one not yet started
-        # One match in full.
-        match = espn.match(played[0].id)
+        # One match in full, fetched once: the typed match and the rest of ESPN's data are read
+        # from the same response. (`espn.match(id)` fetches and parses it in one call, when the
+        # typed match is all you need.)
+        details = espn.get_match_details(played[0].id)
+        match = parse_match(details)
         print(match.half_time, match.full_time, match.after_extra_time, match.penalties)
         for goal in match.goals:
             print(goal.minute, goal.player, goal.kind)  # 45+4' Jordan Ayew penalty
         reds = [card for card in match.cards if card.colour == "red"]
 
         # Anything else about it, as ESPN sends it: line-ups, commentary… (None if it has none)
-        line_ups = espn.get_line_ups(match.id)
-        commentary = espn.get_commentary(match.id)
+        line_ups = details.get(MatchPart.LINE_UPS)
+        commentary = details.get(MatchPart.COMMENTARY)
 
     # A league's clubs, e.g. to find a club's id, and its table.
     clubs = espn.teams("eng.2")
