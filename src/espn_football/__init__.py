@@ -6,6 +6,7 @@ from espn_football.client import (
     ALL,
     BASE_URL,
     CORE_URL,
+    PLAYS_MAX_PAGES,
     SCOREBOARD_LIMIT,
     STANDINGS_URL,
     ESPNFootball,
@@ -39,12 +40,15 @@ from espn_football.parse import (
     parse_teams,
 )
 from espn_football.parts import MatchPart
+from espn_football.transport import MAX_RETRY_WAIT
 
 __all__ = [
     "ALL",
     "BASE_URL",
     "CORE_URL",
     "MATCH_PARTS",
+    "MAX_RETRY_WAIT",
+    "PLAYS_MAX_PAGES",
     "SCOREBOARD_LIMIT",
     "STANDINGS_URL",
     "Card",

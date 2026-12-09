@@ -1,3 +1,5 @@
+import contextlib
+import json
 from collections.abc import Callable
 from datetime import date
 from typing import Any
@@ -9,9 +11,11 @@ from payloads import match_details, schedule, schedule_event, team
 from espn_football import (
     BASE_URL,
     MATCH_PARTS,
+    MAX_RETRY_WAIT,
     SCOREBOARD_LIMIT,
     ESPNFootball,
     ESPNFootballConnectionError,
+    ESPNFootballError,
     ESPNFootballNotFoundError,
     ESPNFootballParseError,
     ESPNFootballTooManyRequestsError,
@@ -163,6 +167,101 @@ def test_team_reads_one_club() -> None:
     assert client(handler).team("369").name == "Home Town"
 
 
+def test_an_unknown_team_is_an_empty_object_raw_and_not_found_typed() -> None:
+    """ESPN answers an unknown club's id with HTTP 200 and `{}`, not a 404."""
+    espn = recording([], {})
+    assert espn.get_team("999999") == {}
+    with pytest.raises(ESPNFootballNotFoundError, match="no team 999999"):
+        espn.team("999999")
+
+
+def test_espns_not_found_code_in_a_server_error_is_not_found_and_not_retried() -> None:
+    """ESPN answers an unknown club's schedule with HTTP 500 and code 2404."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(500, json={"code": 2404, "detail": "http error: not found"})
+
+    with pytest.raises(ESPNFootballNotFoundError):
+        client(handler, retries=2).schedule("999999")
+    assert calls == 1
+
+
+def test_a_scoreboard_whose_events_arent_a_list_is_a_parse_error() -> None:
+    with pytest.raises(ESPNFootballParseError, match="'events' isn't a list"):
+        recording([], {"events": 42}).get_scoreboard()
+
+
+def test_plays_whose_items_arent_a_list_are_a_parse_error() -> None:
+    with pytest.raises(ESPNFootballParseError, match="'items' isn't a list"):
+        recording([], {"items": 42, "pageCount": 1}).get_plays("1")
+
+
+def test_an_unreadable_page_count_is_a_parse_error() -> None:
+    with pytest.raises(ESPNFootballParseError, match="pageCount: unreadable 'unknown'"):
+        recording([], {"items": [{"id": "1"}], "pageCount": "unknown"}).get_plays("1")
+
+
+def test_a_page_count_past_the_most_pages_is_a_parse_error_not_endless_requests() -> None:
+    seen: list[httpx.URL] = []
+    with pytest.raises(ESPNFootballParseError, match="pages"):
+        recording(seen, {"items": [{"id": "1"}], "pageCount": 10**9}).get_plays("1")
+    assert len(seen) == 1
+
+
+def test_a_page_count_too_large_for_a_float_still_meets_the_page_cap() -> None:
+    """A JSON integer of 400 digits can't become a float: it's read as the integer it is."""
+    text = '{"items": [{"id": "1"}], "pageCount": ' + "9" * 400 + "}"
+    with pytest.raises(ESPNFootballParseError, match="more than 10 pages"):
+        client(lambda request: httpx.Response(200, text=text)).get_plays("1")
+
+
+def test_plays_stop_at_an_empty_page() -> None:
+    seen: list[httpx.URL] = []
+    plays = recording(seen, {"items": [], "pageCount": 5}).get_plays("1")
+    assert plays == {"count": 0, "items": []}
+    assert len(seen) == 1
+
+
+def test_json_nested_too_deep_to_decode_is_a_parse_error() -> None:
+    """Too deep for Python's decoder on some platforms (RecursionError, "not JSON"); where it
+    decodes, a list isn't an object. A parse error either way."""
+    body = b"[" * 100_000 + b"]" * 100_000
+    with pytest.raises(ESPNFootballParseError):
+        client(lambda request: httpx.Response(200, content=body)).get_team("1")
+
+
+def test_a_score_of_1e309_in_espns_json_is_read_as_unknown() -> None:
+    text = '{"events": [EVENT]}'.replace("EVENT", json.dumps(schedule_event("1")))
+    text = text.replace('"value": 2.0', '"value": 1e309', 1)
+    assert "1e309" in text
+    [fixture] = client(lambda request: httpx.Response(200, text=text)).schedule("369")
+    assert fixture.home.score is None
+
+
+def test_wrong_arguments_raise_value_or_type_errors() -> None:
+    with pytest.raises(ValueError, match="retries"):
+        ESPNFootball(retries=-1)
+    with pytest.raises(TypeError, match=r"datetime\.date"):
+        recording([], {"events": []}).get_scoreboard(day="2024-08-24")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "value", [None, 42, "x", {}, [None], [7], float("inf"), 10**9, 10**400, "9" * 400, True]
+)
+@pytest.mark.parametrize("field", ["events", "items", "pageCount"])
+def test_client_reads_of_espn_s_json_give_data_or_espn_errors(field: str, value: object) -> None:
+    payload = {"events": [], "items": [{"id": "1"}], "pageCount": 1} | {field: value}
+    text = json.dumps(payload)  # as ESPN would send it: infinity as `Infinity`
+    espn = client(lambda request: httpx.Response(200, text=text))
+    calls: list[Callable[[], object]] = [espn.get_scoreboard, lambda: espn.get_plays("1")]
+    for call in calls:
+        with contextlib.suppress(ESPNFootballError):
+            call()
+
+
 def test_an_unknown_match_is_not_found() -> None:
     handler = lambda request: httpx.Response(404, json={"code": 404})  # noqa: E731
     with pytest.raises(ESPNFootballNotFoundError):
@@ -185,6 +284,22 @@ def test_server_errors_are_retried_then_raised() -> None:
 def test_a_retry_that_works_returns_the_data() -> None:
     answers = iter([httpx.Response(500), httpx.Response(200, json=match_details())])
     assert client(lambda request: next(answers)).match("9001").id == "9001"
+
+
+def test_waits_between_retries_double_up_to_a_minute() -> None:
+    waits: list[float] = []
+    espn = ESPNFootball(
+        retries=1025,  # past the point 2.0 ** n overflows a float
+        http=httpx.Client(
+            base_url=BASE_URL, transport=httpx.MockTransport(lambda r: httpx.Response(503))
+        ),
+        sleep=waits.append,
+    )
+    with pytest.raises(ESPNFootballConnectionError, match="503"):
+        espn.get_team("1")
+    assert waits[:8] == [1, 2, 4, 8, 16, 32, 60, 60]
+    assert len(waits) == 1025
+    assert max(waits) == MAX_RETRY_WAIT == 60
 
 
 def test_rate_limiting_has_its_own_error() -> None:

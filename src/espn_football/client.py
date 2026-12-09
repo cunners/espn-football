@@ -14,7 +14,7 @@ from typing import Any, Self
 
 import httpx
 
-from espn_football.exceptions import ESPNFootballParseError
+from espn_football.exceptions import ESPNFootballNotFoundError, ESPNFootballParseError
 from espn_football.models import Fixture, Match, Team
 from espn_football.parse import (
     MATCH_PARTS,
@@ -22,6 +22,7 @@ from espn_football.parse import (
     parse_schedule,
     parse_team,
     parse_teams,
+    whole_number,
 )
 from espn_football.parts import MatchPart, pick
 from espn_football.transport import Transport
@@ -39,6 +40,10 @@ whichever competition it's in."""
 
 PLAYS_PAGE = 1000
 """Plays asked for a page at a time; ESPN allows up to 1,000."""
+PLAYS_MAX_PAGES = 10
+"""The most pages of plays read for one match: 10,000 plays. A match with full play-by-play has
+about 1,500 (the most found in 262 recent ones was 1,805), so this is several times any real
+match, and a wrong page count from ESPN can't make the client ask without end."""
 
 SCOREBOARD_LIMIT = 1000
 """The most matches ESPN returns from one scoreboard request, and the default asked for. Without a
@@ -73,9 +78,12 @@ class ESPNFootball:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         """`retries` is how many more times a request is tried after a network error, a rate
-        limit or a server error (waiting 1 s, then 2 s…). `timeout` is for the client's own
-        `httpx.Client`. Pass `http` to share a client or to test with `httpx.MockTransport`: give
-        it `base_url=BASE_URL`, and close it yourself (`close()` only closes the client's own)."""
+        limit or a server error (waiting 1 s, then 2 s… up to a minute). `timeout` is for the
+        client's own `httpx.Client`. Pass `http` to share a client or to test with
+        `httpx.MockTransport`: give it `base_url=BASE_URL`, and close it yourself (`close()` only
+        closes the client's own)."""
+        if retries < 0:
+            raise ValueError(f"retries must be 0 or more, not {retries}")
         self._own_http = http is None
         self._http = http or httpx.Client(
             base_url=BASE_URL,
@@ -119,11 +127,16 @@ class ESPNFootball:
         `limit` matches may have been cut short: that's logged as a warning."""
         if not 1 <= limit <= SCOREBOARD_LIMIT:
             raise ValueError(f"limit must be 1 to {SCOREBOARD_LIMIT}, not {limit}")
+        if day is not None and not isinstance(day, date):
+            raise TypeError(f"day must be a datetime.date, not {type(day).__name__}")
         params = {"limit": str(limit)}
         if day:
             params["dates"] = day.strftime("%Y%m%d")
         payload = self._get(f"/{league}/scoreboard", params)
-        if len(payload.get("events") or ()) >= limit:
+        events = payload.get("events")
+        if events is not None and not isinstance(events, list):
+            raise ESPNFootballParseError(f"scoreboard: 'events' isn't a list: {events!r:.60}")
+        if len(events or ()) >= limit:
             log.warning(
                 "The %s scoreboard for %s holds %d matches, the limit: there may be more",
                 league,
@@ -139,7 +152,8 @@ class ESPNFootball:
     # Clubs
 
     def get_team(self, team_id: str, league: str = ALL) -> dict[str, Any]:
-        """One club: its names, badges, colours and current record."""
+        """One club: its names, badges, colours and current record. ESPN answers an unknown
+        club with HTTP 200 and an empty object, returned here as `{}`."""
         return self._get(f"/{league}/teams/{team_id}")
 
     def get_squad(self, team_id: str, league: str) -> dict[str, Any]:
@@ -227,8 +241,17 @@ class ESPNFootball:
         page, pages = 1, 1
         while page <= pages:
             payload = self._get(url, {"limit": str(PLAYS_PAGE), "page": str(page)})
-            items.extend(payload.get("items") or ())
-            pages = int(payload.get("pageCount") or 1)
+            found = payload.get("items")
+            if found is not None and not isinstance(found, list):
+                raise ESPNFootballParseError(f"plays: 'items' isn't a list: {found!r:.60}")
+            if not found:
+                break  # an empty page: nothing after it
+            items.extend(found)
+            pages = whole_number(payload.get("pageCount"), "plays pageCount") or 1
+            if pages > PLAYS_MAX_PAGES:
+                raise ESPNFootballParseError(
+                    f"plays: pageCount {pages!r:.20} is more than {PLAYS_MAX_PAGES} pages"
+                )
             page += 1
         return {"count": len(items), "items": items}
 
@@ -238,7 +261,11 @@ class ESPNFootball:
         return parse_teams(self.get_teams(league))
 
     def team(self, team_id: str, league: str = ALL) -> Team:
+        """A club. ESPN answers an unknown club with an empty object, not a 404: that raises
+        `ESPNFootballNotFoundError` here (`get_team` returns the `{}` as it is)."""
         payload = self.get_team(team_id, league)
+        if not payload:
+            raise ESPNFootballNotFoundError(f"ESPN has no team {team_id} (it answered {{}})")
         if not isinstance(payload.get("team"), dict):
             raise ESPNFootballParseError("team: no 'team'")
         return parse_team(payload["team"])
