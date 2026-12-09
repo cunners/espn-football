@@ -214,7 +214,7 @@ def test_a_page_count_past_the_most_pages_is_a_parse_error_not_endless_requests(
 def test_a_page_count_too_large_for_a_float_still_meets_the_page_cap() -> None:
     """A JSON integer of 400 digits can't become a float: it's read as the integer it is."""
     text = '{"items": [{"id": "1"}], "pageCount": ' + "9" * 400 + "}"
-    with pytest.raises(ESPNFootballParseError, match="more than 50"):
+    with pytest.raises(ESPNFootballParseError, match="more than 10 pages"):
         client(lambda request: httpx.Response(200, text=text)).get_plays("1")
 
 

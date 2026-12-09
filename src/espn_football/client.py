@@ -40,9 +40,10 @@ whichever competition it's in."""
 
 PLAYS_PAGE = 1000
 """Plays asked for a page at a time; ESPN allows up to 1,000."""
-PLAYS_MAX_PAGES = 50
-"""The most pages of plays read for one match (50,000 plays; a match has about 1,500), so a
-wrong page count from ESPN can't make the client ask without end."""
+PLAYS_MAX_PAGES = 10
+"""The most pages of plays read for one match: 10,000 plays. A match with full play-by-play has
+about 1,500 (the most found in 262 recent ones was 1,805), so this is several times any real
+match, and a wrong page count from ESPN can't make the client ask without end."""
 
 SCOREBOARD_LIMIT = 1000
 """The most matches ESPN returns from one scoreboard request, and the default asked for. Without a

@@ -266,7 +266,8 @@ are read exactly, however large.
 The client methods that read ESPN's JSON themselves keep the same promise: a scoreboard whose
 `events` isn't a list, or plays whose `items` isn't a list or whose `pageCount` isn't a whole
 number, raise `ESPNFootballParseError`. `get_plays` stops at an empty page and reads at most
-`PLAYS_MAX_PAGES` (50) pages, so a wrong page count can't make it ask without end.
+`PLAYS_MAX_PAGES` (10) pages, 10,000 plays: a match with full play-by-play has about 1,500, and
+the most found in 262 recent matches was 1,805. A wrong page count can't make it ask without end.
 
 ## Develop
 
