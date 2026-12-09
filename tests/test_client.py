@@ -1,0 +1,177 @@
+from collections.abc import Callable
+from datetime import date
+from typing import Any
+
+import httpx
+import pytest
+from payloads import match_details, schedule, schedule_event, team
+
+from espn_football import (
+    BASE_URL,
+    MATCH_PARTS,
+    ESPNFootball,
+    ESPNFootballConnectionError,
+    ESPNFootballNotFoundError,
+    ESPNFootballParseError,
+    ESPNFootballTooManyRequestsError,
+    MatchPart,
+)
+
+
+def client(handler: Callable[[httpx.Request], httpx.Response], retries: int = 2) -> ESPNFootball:
+    waits: list[float] = []
+    espn = ESPNFootball(
+        retries=retries,
+        http=httpx.Client(base_url=BASE_URL, transport=httpx.MockTransport(handler)),
+        sleep=waits.append,
+    )
+    return espn
+
+
+def test_schedule_asks_for_the_team_season_and_fixtures() -> None:
+    seen: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url)
+        return httpx.Response(
+            200, json=schedule(schedule_event("2", date="2026-10-10T14:00Z"), schedule_event("1"))
+        )
+
+    fixtures = client(handler).schedule("369", season=2009, fixtures=True)
+    assert [f.id for f in fixtures] == ["1", "2"], "oldest first"
+    assert seen[0].path.endswith("/soccer/all/teams/369/schedule")
+    assert dict(seen[0].params) == {"season": "2009", "fixture": "true"}
+
+
+def test_match_reads_its_details() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/soccer/all/summary")
+        assert request.url.params["event"] == "9001"
+        return httpx.Response(200, json=match_details())
+
+    assert client(handler).match("9001").home.score == 2
+
+
+def recording(seen: list[httpx.URL], payload: dict[str, Any]) -> ESPNFootball:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url)
+        return httpx.Response(200, json=payload)
+
+    return client(handler)
+
+
+@pytest.mark.parametrize(
+    ("call", "url", "params"),
+    [
+        (lambda e: e.get_teams("eng.2"), f"{BASE_URL}/eng.2/teams", {}),
+        (lambda e: e.get_team("369"), f"{BASE_URL}/all/teams/369", {}),
+        (lambda e: e.get_squad("369", "eng.2"), f"{BASE_URL}/eng.2/teams/369/roster", {}),
+        (lambda e: e.get_news(), f"{BASE_URL}/all/news", {}),
+        (
+            lambda e: e.get_scoreboard("eng.2", date(2026, 12, 8)),
+            f"{BASE_URL}/eng.2/scoreboard",
+            {"dates": "20261208"},
+        ),
+        (
+            lambda e: e.get_standings("eng.2", season=2010),
+            "https://site.api.espn.com/apis/v2/sports/soccer/eng.2/standings",
+            {"season": "2010"},
+        ),
+        (lambda e: e.get_match_details("9001"), f"{BASE_URL}/all/summary", {"event": "9001"}),
+    ],
+)
+def test_each_method_asks_espn_for_its_data(
+    call: Callable[[ESPNFootball], Any], url: str, params: dict[str, str]
+) -> None:
+    seen: list[httpx.URL] = []
+    assert call(recording(seen, {"ok": True})) == {"ok": True}, "ESPN's JSON as it is"
+    assert str(seen[0].copy_with(query=None)) == url
+    assert dict(seen[0].params) == params
+
+
+def test_a_match_part_is_one_part_of_its_details() -> None:
+    espn = recording([], match_details())
+    assert espn.get_line_ups("9001")[0]["formation"] == "4-4-2"
+    assert espn.get_commentary("9001") == [{"sequence": 1, "text": "First Half begins."}]
+    assert espn.get_match_info("9001")["attendance"] == 20000
+    assert espn.get_odds("9001") is None, "a part ESPN doesn't have"
+
+
+def test_match_parts_come_from_one_request() -> None:
+    seen: list[httpx.URL] = []
+    parts = recording(seen, match_details()).get_match_parts(
+        "9001", [MatchPart.LINE_UPS, MatchPart.COMMENTARY, MatchPart.ODDS]
+    )
+    assert list(parts) == ["rosters", "commentary"], "under ESPN's keys; missing ones left out"
+    assert len(seen) == 1
+
+
+def test_a_match_is_parsed_from_the_parts_it_reads() -> None:
+    details = match_details()
+    parts = recording([], details).get_match_parts("9001", MATCH_PARTS)
+    assert set(parts) == {"header", "keyEvents", "gameInfo"}
+    assert recording([], parts).match("9001") == recording([], details).match("9001")
+
+
+def test_plays_follow_espn_s_pages() -> None:
+    seen: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url)
+        page = int(request.url.params["page"])
+        return httpx.Response(200, json={"pageCount": 2, "items": [{"id": str(page)}]})
+
+    plays = client(handler).get_plays("9001")
+    assert plays == {"count": 2, "items": [{"id": "1"}, {"id": "2"}]}
+    assert str(seen[0].copy_with(query=None)) == (
+        "https://sports.core.api.espn.com/v2/sports/soccer/leagues/all/events/9001"
+        "/competitions/9001/plays"
+    )
+    assert seen[0].params["limit"] == "1000"
+
+
+def test_team_reads_one_club() -> None:
+    handler = lambda request: httpx.Response(200, json={"team": team("369", "Home Town")})  # noqa: E731
+    assert client(handler).team("369").name == "Home Town"
+
+
+def test_an_unknown_match_is_not_found() -> None:
+    handler = lambda request: httpx.Response(404, json={"code": 404})  # noqa: E731
+    with pytest.raises(ESPNFootballNotFoundError):
+        client(handler).match("1")
+
+
+def test_server_errors_are_retried_then_raised() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(503)
+
+    with pytest.raises(ESPNFootballConnectionError, match="503"):
+        client(handler, retries=2).get_match_details("1")
+    assert calls == 3
+
+
+def test_a_retry_that_works_returns_the_data() -> None:
+    answers = iter([httpx.Response(500), httpx.Response(200, json=match_details())])
+    assert client(lambda request: next(answers)).match("9001").id == "9001"
+
+
+def test_rate_limiting_has_its_own_error() -> None:
+    with pytest.raises(ESPNFootballTooManyRequestsError):
+        client(lambda request: httpx.Response(429), retries=0).get_match_details("1")
+
+
+def test_network_errors_are_connection_errors() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=request)
+
+    with pytest.raises(ESPNFootballConnectionError, match="unreachable"):
+        client(handler, retries=1).get_match_details("1")
+
+
+def test_a_body_that_isnt_json_is_a_parse_error() -> None:
+    with pytest.raises(ESPNFootballParseError):
+        client(lambda request: httpx.Response(200, text="<html>")).get_match_details("1")

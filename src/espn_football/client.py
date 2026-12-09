@@ -1,0 +1,242 @@
+"""The client: one method per kind of data.
+
+Each `get_*` method returns ESPN's JSON as it is, for any use; the methods without the prefix
+(`teams`, `team`, `schedule`, `match`) return it parsed into the typed models
+(`espn_football.models`). ESPN's feed needs no key or account."""
+
+import time
+from collections.abc import Callable, Iterable
+from datetime import date
+from importlib.metadata import PackageNotFoundError, version
+from types import TracebackType
+from typing import Any, Self
+
+import httpx
+
+from espn_football.exceptions import ESPNFootballParseError
+from espn_football.models import Fixture, Match, Team
+from espn_football.parse import (
+    MATCH_PARTS,
+    parse_match,
+    parse_schedule,
+    parse_team,
+    parse_teams,
+)
+from espn_football.parts import MatchPart, pick
+from espn_football.transport import Transport
+
+BASE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer"
+"""ESPN's site API: clubs, schedules, scoreboards, news and each match's details."""
+STANDINGS_URL = "https://site.api.espn.com/apis/v2/sports/soccer"
+"""League tables live one level up from the rest of the site API."""
+CORE_URL = "https://sports.core.api.espn.com/v2/sports/soccer/leagues"
+"""ESPN's core API: every play of a match."""
+
+ALL = "all"
+"""ESPN's league for "every competition": a club's schedule across league and cups, or a match
+whichever competition it's in."""
+
+PLAYS_PAGE = 1000
+"""Plays asked for a page at a time; ESPN allows up to 1,000."""
+
+try:
+    __version__ = version("espn-football")
+except PackageNotFoundError:  # running from a checkout
+    __version__ = "0"
+
+
+class ESPNFootball:
+    """ESPN's public football data.
+
+    >>> with ESPNFootball() as espn:
+    ...     for fixture in espn.schedule("369"):  # Middlesbrough
+    ...         print(fixture.kickoff, fixture.home.team.name, fixture.away.team.name)
+
+    Leagues are ESPN's slugs: "eng.1" (Premier League), "eng.2" (Championship), "eng.fa"
+    (FA Cup), "eng.league_cup" (League Cup)… or "all" for every competition. Clubs and matches
+    are ESPN's ids, as strings.
+    """
+
+    def __init__(
+        self,
+        timeout: float = 30.0,
+        retries: int = 2,
+        http: httpx.Client | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """`retries` is how many more times a request is tried after a network error, a rate
+        limit or a server error (waiting 1 s, then 2 s…). Pass `http` to share a client or to
+        test with `httpx.MockTransport`."""
+        self._own_http = http is None
+        self._http = http or httpx.Client(
+            base_url=BASE_URL,
+            timeout=timeout,
+            headers={"User-Agent": f"espn-football/{__version__}"},
+            follow_redirects=True,
+        )
+        self._transport = Transport(self._http, retries, sleep)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._own_http:
+            self._http.close()
+
+    # Leagues
+
+    def get_teams(self, league: str) -> dict[str, Any]:
+        """The clubs in a league this season."""
+        return self._get(f"/{league}/teams")
+
+    def get_standings(self, league: str, season: int | None = None) -> dict[str, Any]:
+        """A league's table. `season` is the year it starts (2026 for 2026-27); None for the
+        current one."""
+        return self._get(f"{STANDINGS_URL}/{league}/standings", _season(season))
+
+    def get_scoreboard(self, league: str = ALL, day: date | None = None) -> dict[str, Any]:
+        """The matches on a day (None: today, as ESPN reckons it), with their scores."""
+        params = {"dates": day.strftime("%Y%m%d")} if day else {}
+        return self._get(f"/{league}/scoreboard", params)
+
+    def get_news(self, league: str = ALL) -> dict[str, Any]:
+        """ESPN's latest news stories for a league."""
+        return self._get(f"/{league}/news")
+
+    # Clubs
+
+    def get_team(self, team_id: str, league: str = ALL) -> dict[str, Any]:
+        """One club: its names, badges, colours and current record."""
+        return self._get(f"/{league}/teams/{team_id}")
+
+    def get_squad(self, team_id: str, league: str) -> dict[str, Any]:
+        """A club's players this season, in a league it plays in (ESPN has no squad for "all")."""
+        return self._get(f"/{league}/teams/{team_id}/roster")
+
+    def get_schedule(
+        self, team_id: str, season: int | None = None, fixtures: bool = False, league: str = ALL
+    ) -> dict[str, Any]:
+        """A club's matches in a season: those played (`fixtures=False`) or those still to
+        play (`fixtures=True`, this season only). `season` is the year it starts (2026 for
+        2026-27); None for the current one."""
+        params = _season(season)
+        if fixtures:
+            params["fixture"] = "true"
+        return self._get(f"/{league}/teams/{team_id}/schedule", params)
+
+    # A match. ESPN serves a match as one object: `get_match_details` returns all of it, and
+    # the methods after it one part each (`MatchPart`). Each is one request; to have several
+    # parts from one request, use `get_match_parts`. A part ESPN doesn't have is None.
+
+    def get_match_details(self, event_id: str, league: str = ALL) -> dict[str, Any]:
+        """Everything ESPN has on a match: every part below, and a few flags."""
+        return self._get(f"/{league}/summary", {"event": str(event_id)})
+
+    def get_match_parts(
+        self, event_id: str, parts: Iterable[MatchPart | str], league: str = ALL
+    ) -> dict[str, Any]:
+        """Some parts of a match's details, from one request, under ESPN's keys."""
+        return pick(self.get_match_details(event_id, league), parts)
+
+    def get_match_header(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.HEADER, league)
+
+    def get_key_events(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.KEY_EVENTS, league)
+
+    def get_match_info(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.INFO, league)
+
+    def get_line_ups(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.LINE_UPS, league)
+
+    def get_commentary(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.COMMENTARY, league)
+
+    def get_team_stats(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.TEAM_STATS, league)
+
+    def get_match_leaders(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.LEADERS, league)
+
+    def get_odds(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.ODDS, league)
+
+    def get_pick_center(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.PICK_CENTER, league)
+
+    def get_match_standings(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.STANDINGS, league)
+
+    def get_last_five_games(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.LAST_FIVE_GAMES, league)
+
+    def get_season_series(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.SEASON_SERIES, league)
+
+    def get_match_news(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.NEWS, league)
+
+    def get_match_article(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.ARTICLE, league)
+
+    def get_broadcasts(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.BROADCASTS, league)
+
+    def get_videos(self, event_id: str, league: str = ALL) -> Any:
+        return self._part(event_id, MatchPart.VIDEOS, league)
+
+    def get_plays(self, event_id: str, league: str = ALL) -> dict[str, Any]:
+        """Every play of a match, from ESPN's core API: each pass, shot, tackle and foul with
+        its minute and players (1,500 or so for a match). `{"count": n, "items": [...]}`."""
+        url = f"{CORE_URL}/{league}/events/{event_id}/competitions/{event_id}/plays"
+        items: list[Any] = []
+        page, pages = 1, 1
+        while page <= pages:
+            payload = self._get(url, {"limit": str(PLAYS_PAGE), "page": str(page)})
+            items.extend(payload.get("items") or ())
+            pages = int(payload.get("pageCount") or 1)
+            page += 1
+        return {"count": len(items), "items": items}
+
+    # Parsed into the typed models
+
+    def teams(self, league: str) -> list[Team]:
+        return parse_teams(self.get_teams(league))
+
+    def team(self, team_id: str, league: str = ALL) -> Team:
+        payload = self.get_team(team_id, league)
+        if not isinstance(payload.get("team"), dict):
+            raise ESPNFootballParseError("team: no 'team'")
+        return parse_team(payload["team"])
+
+    def schedule(
+        self, team_id: str, season: int | None = None, fixtures: bool = False, league: str = ALL
+    ) -> list[Fixture]:
+        """A club's matches in a season, oldest first."""
+        found = parse_schedule(self.get_schedule(team_id, season, fixtures, league))
+        return sorted(found, key=lambda fixture: fixture.kickoff)
+
+    def match(self, event_id: str, league: str = ALL) -> Match:
+        """One match: the score by stage, goals, cards, ground and attendance."""
+        return parse_match(self.get_match_parts(event_id, MATCH_PARTS, league))
+
+    # Helpers
+
+    def _get(self, url: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+        return self._transport.get(url, params)
+
+    def _part(self, event_id: str, part: MatchPart, league: str) -> Any:
+        return self.get_match_details(event_id, league).get(part)
+
+
+def _season(season: int | None) -> dict[str, str]:
+    return {} if season is None else {"season": str(season)}
