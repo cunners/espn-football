@@ -2,7 +2,7 @@
 
 ## 0.1.1 (2026-12-09)
 
-- `get_scoreboard` no longer cuts off at 100 matches: it asks ESPN for up to 1,000 (`SCOREBOARD_LIMIT`), takes a smaller `limit`, refuses a larger one (ESPN would return 25), and logs a warning when a scoreboard comes back full and may be incomplete.
+- `get_scoreboard` no longer cuts off at 100 matches: it asks ESPN for up to 1,000 (`SCOREBOARD_LIMIT`), takes a smaller `limit`, refuses a larger one (ESPN only returns 25 matches if the limit > 1000), and logs a warning when a scoreboard comes back full and may be incomplete.
 
 ## 0.1.0 (2026-12-09)
 
