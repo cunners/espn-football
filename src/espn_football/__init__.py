@@ -1,6 +1,6 @@
 """Python wrapper for ESPN's public football (soccer) data: clubs, squads, fixtures and results,
-league tables, scoreboards, news, and each match in full (line-ups, commentary, stats, every play),
-for any club or league ESPN covers."""
+league tables, scoreboards, news, and each match in full (line-ups, commentary, stats,
+play-by-play), for any club or league ESPN covers."""
 
 from espn_football.client import (
     ALL,

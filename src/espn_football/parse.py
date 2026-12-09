@@ -159,7 +159,9 @@ def parse_match(details: Json) -> Match:
         str(_need(_need(header, "season", "header"), "name", "header season"))
     )
     game_info = _map(details.get("gameInfo"))
-    half_time, full_time, after_extra_time = _stage_scores(competition, home, away, goals, finish)
+    half_time, full_time, after_extra_time = _stage_scores(
+        competition, status, home, away, goals, notes, events
+    )
     return Match(
         id=str(_need(competition, "id", "header competition")),
         kickoff=_time(_need(competition, "date", "header competition")),
@@ -246,7 +248,13 @@ def _status(
         )
     competitors = _items(competition, "competitors")
     shootout = any(c.get("shootoutScore") is not None for c in competitors)
-    periods = max((len(_items(c, "linescores")) for c in competitors), default=0)
+    periods = max(  # up to the last period with a score: a null slot isn't one that was played
+        (
+            max((i + 1 for i, n in enumerate(_slots(c)) if n is not None), default=0)
+            for c in competitors
+        ),
+        default=0,
+    )
     finish: Finish
     if name.endswith("_PEN") or shootout or any(_PENALTIES_NOTE.search(n) for n in notes):
         finish = "penalties"
@@ -277,32 +285,157 @@ def _sides(competition: Json, status: Status) -> tuple[Side, Side]:
 
 
 def _stage_scores(
-    competition: Json, home: Side, away: Side, goals: Sequence[Goal], finish: Finish
+    competition: Json,
+    status: Status,
+    home: Side,
+    away: Side,
+    goals: Sequence[Goal],
+    notes: Sequence[str],
+    events: Sequence[Json] = (),
 ) -> tuple[Score | None, Score | None, Score | None]:
-    """Half time, full time and after extra time: from ESPN's per-period scores when it has
-    them, else counted from the goals (ESPN has no per-period scores for older matches)."""
+    """Half time, full time and after extra time, each None until that stage is over or when
+    the data can't establish it. A stage's score comes from ESPN's per-period scores when they
+    add up to the score, else from the goals when they account for every goal scored (ESPN has
+    no per-period scores for older matches, and its goal list for some is incomplete). A finished
+    match's reported score is its score after the last stage played."""
     if home.score is None or away.score is None:
         return None, None, None
-    periods = {}
-    for competitor in _items(competition, "competitors"):
-        lines = [
-            _int(line.get("displayValue", line.get("value")))
-            for line in _items(competitor, "linescores")
-        ]
-        periods[competitor.get("homeAway")] = [n or 0 for n in lines]
-    home_lines, away_lines = periods.get("home", []), periods.get("away", [])
-    if len(home_lines) >= 2 and len(away_lines) >= 2:
-        half_time = Score(home_lines[0], away_lines[0])
-        full_time = Score(sum(home_lines[:2]), sum(away_lines[:2]))
-    else:
-        half_time = _count(goals, home.team.id, away.team.id, last_period=1)
-        full_time = _count(goals, home.team.id, away.team.id, last_period=2)
-    after_extra_time = Score(home.score, away.score) if finish != "regular" else None
+    score = Score(home.score, away.score)
+    shootout = home.penalties is not None or away.penalties is not None
+    lines = _period_scores(competition, home, away, score)
+    counted = _count(goals, home.team.id, away.team.id, last_period=None) == score
+
+    def upto(periods: int) -> Score | None:
+        if lines is not None and len(lines[0]) >= periods:
+            homes, aways = lines[0][:periods], lines[1][:periods]
+            if None not in homes and None not in aways:
+                return Score(sum(cast(list[int], homes)), sum(cast(list[int], aways)))
+        if counted:
+            return _count(goals, home.team.id, away.team.id, last_period=periods)
+        return None
+
+    extra_time = _extra_time(competition, notes, goals, events, lines, shootout)
+    done = _periods_over(competition, status, shootout)
+    if status == "final" and extra_time is False:
+        return (upto(1), score, None)
+    half_time = upto(1) if done >= 1 else None
+    full_time = upto(2) if done >= 2 else None
+    after_extra_time = (
+        (score if status == "final" else upto(4)) if extra_time and done >= 4 else None
+    )
     return half_time, full_time, after_extra_time
 
 
-def _count(goals: Sequence[Goal], home_id: str, away_id: str, last_period: int) -> Score:
-    upto = [g for g in goals if g.minute.period <= last_period]
+def _period_scores(
+    competition: Json, home: Side, away: Side, score: Score
+) -> tuple[list[int | None], list[int | None]] | None:
+    """Each side's goals per period (two halves, then two of extra time), without a shoot-out
+    ESPN may list as a last period. A slot that's null or unreadable stays in its place as None,
+    so the slots after it keep their periods. None when ESPN doesn't give them, or they don't
+    add up to the score (when some are unknown: those known come to more than the score)."""
+    found = {c.get("homeAway"): _slots(c) for c in _items(competition, "competitors")}
+    home_lines, away_lines = found.get("home", []), found.get("away", [])
+    if len(home_lines) != len(away_lines) or len(home_lines) < 1:
+        return None
+    if (
+        len(home_lines) % 2
+        and len(home_lines) > 2
+        and (home_lines[-1], away_lines[-1]) == (home.penalties, away.penalties)
+    ):
+        home_lines, away_lines = home_lines[:-1], away_lines[:-1]
+    if all(n is None for n in (*home_lines, *away_lines)):
+        return None
+    known = Score(sum(n or 0 for n in home_lines), sum(n or 0 for n in away_lines))
+    complete = None not in home_lines and None not in away_lines
+    if known != score if complete else known.home > score.home or known.away > score.away:
+        return None
+    return home_lines, away_lines
+
+
+def _slots(competitor: Json) -> list[int | None]:
+    """A side's per-period scores, in place: a slot that isn't an object or has no readable
+    score is None, not left out (`_items` would shift the slots after it a period earlier)."""
+    found = competitor.get("linescores")
+    if not isinstance(found, list):
+        return []
+    return [
+        _int(_first_present(line, "displayValue", "value")) if isinstance(line, Mapping) else None
+        for line in found
+    ]
+
+
+def _first_present(data: Json, *keys: str) -> Any:
+    return next((data[key] for key in keys if data.get(key) is not None), None)
+
+
+def _extra_time(
+    competition: Json,
+    notes: Sequence[str],
+    goals: Sequence[Goal],
+    events: Sequence[Json],
+    lines: tuple[list[int | None], list[int | None]] | None,
+    shootout: bool,
+) -> bool | None:
+    """Whether extra time was played, apart from any shoot-out: some competitions (the Copa
+    América before its final) go straight from 90 minutes to penalties. None when unknown.
+
+    Only something that happened in periods 3 or 4 shows it was played: for a match decided on
+    penalties ESPN sends a score for both periods of extra time whether or not they were played
+    (zeros for Argentina–Ecuador, Copa América 2024, which had none), and the same status and
+    notes. A scoreless extra time (Chelsea–Liverpool, FA Cup final 2022) shows in its key
+    events: its start, half time, substitutions and end."""
+    name = str(_map(_map(competition.get("status")).get("type")).get("name", ""))
+    if (
+        name.endswith("_AET")
+        or any(_EXTRA_TIME_NOTE.search(n) for n in notes)
+        or any(g.minute.period in (3, 4) for g in goals)
+        or any(_event_period(e) in (3, 4) for e in events)
+        or (lines is not None and any(lines[0][2:4] + lines[1][2:4]))
+    ):
+        return True
+    if (
+        not shootout
+        and not name.endswith("_PEN")
+        and not any(_PENALTIES_NOTE.search(n) for n in notes)
+    ):
+        return False
+    if lines is not None and len(lines[0]) == 2:
+        return False
+    return None
+
+
+def _event_period(event: Json) -> int | None:
+    """The period a key event happened in (5 is the shoot-out); None when it can't be told."""
+    number = _map(event.get("period")).get("number")
+    if isinstance(number, int) and not isinstance(number, bool):
+        return number
+    try:
+        return _minute(event).period
+    except ESPNFootballParseError:
+        return None
+
+
+def _periods_over(competition: Json, status: Status, shootout: bool) -> int:
+    """How many periods (two halves, then two of extra time) are over: all of them once the
+    match is final, else as far as ESPN's live status says."""
+    if status == "final":
+        return 4
+    state = _map(competition.get("status"))
+    name = str(_map(state.get("type")).get("name", "")).upper()
+    if "SHOOTOUT" in name or (status == "in_progress" and shootout):
+        return 4
+    if "HALFTIME" in name or "HALF_TIME" in name:
+        return 3 if "_ET" in name or "EXTRA" in name else 1
+    if "END_OF_REGULATION" in name or "END_REGULATION" in name:
+        return 2
+    if "END_OF_EXTRA" in name:
+        return 4
+    period = _int(state.get("period"))
+    return 0 if period is None else max(0, min(period - 1, 4))
+
+
+def _count(goals: Sequence[Goal], home_id: str, away_id: str, last_period: int | None) -> Score:
+    upto = [g for g in goals if last_period is None or g.minute.period <= last_period]
     return Score(sum(g.team_id == home_id for g in upto), sum(g.team_id == away_id for g in upto))
 
 

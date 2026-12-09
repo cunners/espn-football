@@ -138,9 +138,11 @@ class Match(Fixture):
     cards: tuple[Card, ...] = field(default=())
     """In the order shown."""
     half_time: Score | None = None
+    """None until half time, or when ESPN's data can't establish it."""
     full_time: Score | None = None
-    """After 90 minutes (and added time)."""
+    """After 90 minutes (and added time); None until then, or when ESPN's data can't say."""
     after_extra_time: Score | None = None
-    """After 120 minutes; None when there was no extra time."""
+    """After 120 minutes; None when there was no extra time (some matches go straight to
+    penalties) or ESPN's data can't say whether there was, and until it's over."""
     penalties: Score | None = None
     """The shoot-out; None when there wasn't one."""

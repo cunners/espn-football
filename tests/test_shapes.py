@@ -7,10 +7,11 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
-from payloads import match_details, schedule, schedule_event, team, teams_payload
+from payloads import HOME_ID, goal, match_details, schedule, schedule_event, team, teams_payload
 
 from espn_football import (
     ESPNFootballParseError,
+    Score,
     parse_match,
     parse_schedule,
     parse_team,
@@ -50,6 +51,38 @@ def test_null_or_odd_optional_lists_are_read_as_empty() -> None:
     assert len(match.goals) == 3
     assert match.half_time is not None, "counted from the goals instead"
     assert match.home.team.logo is not None, "ESPN's badge address, from the club's id"
+
+
+@pytest.mark.parametrize("slot", [None, {"displayValue": None}], ids=["null", "null-value"])
+def test_a_null_score_slot_keeps_the_slots_after_it_in_their_periods(slot: Any) -> None:
+    details = match_details(home_score="1", away_score="0", key_events=[])
+    home, away = details["header"]["competitions"][0]["competitors"]
+    home["linescores"] = [slot, {"displayValue": "1"}]
+    away["linescores"] = [slot, {"displayValue": "0"}]
+    match = parse_match(details)
+    assert match.half_time is None, "the second half's 1-0 is not the first half's"
+    assert match.full_time == Score(1, 0)
+
+
+def test_a_null_first_half_is_counted_from_the_goals_when_they_account_for_the_score() -> None:
+    details = match_details(
+        home_score="1", away_score="0", key_events=[goal(HOME_ID, "Ann", "50'", 2)]
+    )
+    home, away = details["header"]["competitions"][0]["competitors"]
+    home["linescores"] = [None, {"displayValue": "1"}]
+    away["linescores"] = [None, {"displayValue": "0"}]
+    assert parse_match(details).half_time == Score(0, 0)
+
+
+def test_null_extra_time_slots_are_not_extra_time() -> None:
+    details = match_details()
+    for competitor, lines in zip(
+        details["header"]["competitions"][0]["competitors"], ([1, 1], [0, 1]), strict=True
+    ):
+        competitor["linescores"] = [{"displayValue": str(n)} for n in lines] + [None, None]
+    match = parse_match(details)
+    assert match.finish == "regular" and match.after_extra_time is None
+    assert (match.half_time, match.full_time) == (Score(1, 0), Score(2, 1))
 
 
 def test_a_null_competitors_list_is_a_parse_error() -> None:

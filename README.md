@@ -3,7 +3,7 @@
 Python wrapper for ESPN's public football (soccer) data, for any club or league ESPN covers:
 clubs and squads, fixtures and results across league and cups, league tables, scoreboards and
 news, and each match in full: the score by stage, goals and cards, line-ups, commentary, team
-stats, odds and every play.
+stats, odds and the play-by-play ESPN supplies.
 
 It has one method per kind of data, returning ESPN's JSON as it is, so you take what you need.
 For the commonest uses there are typed models too: a club's schedule and a match's result.
@@ -25,7 +25,7 @@ Needs Python 3.12+ and [httpx](https://www.python-httpx.org/).
 ## Use
 
 ```python
-from espn_football import ESPNFootball
+from espn_football import ESPNFootball, MatchPart, parse_match
 
 with ESPNFootball() as espn:
     # A club's results this season (any competition), oldest first. 369 is Middlesbrough.
@@ -46,16 +46,19 @@ with ESPNFootball() as espn:
     played = [f for f in espn.schedule("369", season=2009) if f.status == "final"]
 
     if played:  # a season can be empty: a club ESPN doesn't cover then, or one not yet started
-        # One match in full.
-        match = espn.match(played[0].id)
+        # One match in full, fetched once: the typed match and the rest of ESPN's data are read
+        # from the same response. (`espn.match(id)` fetches and parses it in one call, when the
+        # typed match is all you need.)
+        details = espn.get_match_details(played[0].id)
+        match = parse_match(details)
         print(match.half_time, match.full_time, match.after_extra_time, match.penalties)
         for goal in match.goals:
             print(goal.minute, goal.player, goal.kind)  # 45+4' Jordan Ayew penalty
         reds = [card for card in match.cards if card.colour == "red"]
 
         # Anything else about it, as ESPN sends it: line-ups, commentary… (None if it has none)
-        line_ups = espn.get_line_ups(match.id)
-        commentary = espn.get_commentary(match.id)
+        line_ups = details.get(MatchPart.LINE_UPS)
+        commentary = details.get(MatchPart.COMMENTARY)
 
     # A league's clubs, e.g. to find a club's id, and its table.
     clubs = espn.teams("eng.2")
@@ -158,7 +161,7 @@ part each. Each method is one request: to have several parts from one request, u
 | `get_match_article(event_id, league="all")` | `ARTICLE` | ESPN's match report |
 | `get_broadcasts(event_id, league="all")` | `BROADCASTS` | where it was shown |
 | `get_videos(event_id, league="all")` | `VIDEOS` | highlight videos |
-| `get_plays(event_id, league="all")` | | every play, from ESPN's core API, all pages: `{"count": n, "items": [...]}` |
+| `get_plays(event_id, league="all")` | | the play-by-play ESPN supplies, from its core API, all pages: plays such as passes, shots, tackles and fouls with their minute and players, where ESPN has them. `{"count": n, "items": [...]}` |
 
 ### Parsed
 
@@ -199,7 +202,6 @@ relying on a part):
 | Goals, cards, ground, attendance, line-ups | 2001-02 |
 | Score per half (`linescores`) | 2011-12; before then half and full time are counted from the goals |
 | Text commentary | 2008-09 (the list is there but empty before), not for every match |
-| Every play (`get_plays`) | every touch (about 1,500 a match) for recent seasons; older matches have from a handful to a few hundred |
 | Odds | some matches from 2016-17 |
 | Match report (`ARTICLE`) | some matches only |
 
@@ -208,12 +210,16 @@ relying on a part):
 - `Side.score` is None before kick-off (`status == "scheduled"`). While a match is
   `in_progress` it is ESPN's live score. For `postponed`, `cancelled`, `abandoned` and `unknown`
   it is whatever ESPN sends: don't rely on it.
-- `Match.half_time` and `full_time` are None when either side's score is. For matches before
-  ESPN had per-half scores they are counted from the goals, so they are only as complete as
-  ESPN's goal list.
-- `full_time` is after 90 minutes, `after_extra_time` after 120 (None without extra time) and
-  `penalties` the shoot-out (None without one); `finish` says which (`regular`, `extra_time`,
-  `penalties`), and is None until the match is `final`.
+- `Match.half_time`, `full_time` and `after_extra_time` are None until that stage is over, and
+  when ESPN's data can't establish them. They come from ESPN's per-period scores when those add
+  up to the score, else from the goals when they account for every goal (ESPN has no per-period
+  scores for older matches, and some goal lists are incomplete). A finished match's `full_time`
+  is its final score when there was no extra time, even without its goals.
+- `full_time` is after 90 minutes, `after_extra_time` after 120 and `penalties` the shoot-out
+  (None without one). Extra time and a shoot-out are independent: a match can go straight from
+  90 minutes to penalties, and `after_extra_time` is None when there was no extra time or ESPN
+  can't say whether there was. `finish` says how a match ended (`regular`, `extra_time`,
+  `penalties`), and is None until it is `final`.
 - `Fixture.attendance` and `venue` are None when ESPN doesn't give them.
 
 ### Competitions
@@ -266,8 +272,8 @@ are read exactly, however large.
 The client methods that read ESPN's JSON themselves keep the same promise: a scoreboard whose
 `events` isn't a list, or plays whose `items` isn't a list or whose `pageCount` isn't a whole
 number, raise `ESPNFootballParseError`. `get_plays` stops at an empty page and reads at most
-`PLAYS_MAX_PAGES` (10) pages, 10,000 plays: a match with full play-by-play has about 1,500, and
-the most found in 262 recent matches was 1,805. A wrong page count can't make it ask without end.
+`PLAYS_MAX_PAGES` (10) pages, 10,000 plays: the most found in 262 recent matches was 1,805. A
+wrong page count can't make it ask without end.
 
 ## Develop
 
@@ -284,7 +290,7 @@ shape, add the new shape to the payload builders, fix `parse.py`, and release.
 Bump `version` in `pyproject.toml`, add a line to `CHANGELOG.md`, then tag:
 
 ```sh
-git tag v0.2.0 && git push origin v0.2.0
+git tag v0.3.0 && git push origin v0.3.0
 ```
 
 The release workflow checks and builds it, publishes it to

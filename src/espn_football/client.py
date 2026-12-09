@@ -32,7 +32,7 @@ BASE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 STANDINGS_URL = "https://site.api.espn.com/apis/v2/sports/soccer"
 """League tables live one level up from the rest of the site API."""
 CORE_URL = "https://sports.core.api.espn.com/v2/sports/soccer/leagues"
-"""ESPN's core API: every play of a match."""
+"""ESPN's core API: a match's play-by-play."""
 
 ALL = "all"
 """ESPN's league for "every competition": a club's schedule across league and cups, or a match
@@ -41,9 +41,9 @@ whichever competition it's in."""
 PLAYS_PAGE = 1000
 """Plays asked for a page at a time; ESPN allows up to 1,000."""
 PLAYS_MAX_PAGES = 10
-"""The most pages of plays read for one match: 10,000 plays. A match with full play-by-play has
-about 1,500 (the most found in 262 recent ones was 1,805), so this is several times any real
-match, and a wrong page count from ESPN can't make the client ask without end."""
+"""The most pages of plays read for one match: 10,000 plays. The most found in 262 recent
+matches was 1,805, so this is several times any real match, and a wrong page count from ESPN
+can't make the client ask without end."""
 
 SCOREBOARD_LIMIT = 1000
 """The most matches ESPN returns from one scoreboard request, and the default asked for. Without a
@@ -234,8 +234,9 @@ class ESPNFootball:
         return self._part(event_id, MatchPart.VIDEOS, league)
 
     def get_plays(self, event_id: str, league: str = ALL) -> dict[str, Any]:
-        """Every play of a match, from ESPN's core API: each pass, shot, tackle and foul with
-        its minute and players (1,500 or so for a match). `{"count": n, "items": [...]}`."""
+        """A match's play-by-play as ESPN supplies it, from its core API, all pages: plays such
+        as passes, shots, tackles and fouls with their minute and players, where ESPN has them.
+        `{"count": n, "items": [...]}`."""
         url = f"{CORE_URL}/{league}/events/{event_id}/competitions/{event_id}/plays"
         items: list[Any] = []
         page, pages = 1, 1

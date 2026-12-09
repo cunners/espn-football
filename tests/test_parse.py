@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from payloads import (
@@ -108,6 +109,146 @@ def test_older_matches_count_half_and_full_time_from_the_goals() -> None:
     assert match.full_time == Score(1, 1)
     assert match.after_extra_time == Score(2, 1)
     assert [g.minute.period for g in match.goals] == [1, 2, 3]
+
+
+def test_a_finished_match_without_its_goals_takes_full_time_from_the_score() -> None:
+    # Event 268198 finished 2-2, but ESPN's feed has none of its goals.
+    match = parse_match(match_details(home_score="2", away_score="2", key_events=[]))
+    assert match.full_time == Score(2, 2)
+    assert match.half_time is None, "no goals or per-half scores to tell it from"
+    assert match.after_extra_time is None
+
+
+def test_goals_that_dont_account_for_the_score_dont_give_a_stage_score() -> None:
+    match = parse_match(
+        match_details(home_score="2", away_score="1", key_events=[goal(HOME_ID, "Ann", "12'", 1)])
+    )
+    assert (match.half_time, match.full_time) == (None, Score(2, 1))
+
+
+def test_per_half_scores_that_dont_add_up_are_not_used() -> None:
+    match = parse_match(match_details(home_lines=[3, 0], away_lines=[0, 0]))
+    assert match.half_time == Score(1, 0), "counted from the goals instead"
+    assert match.full_time == Score(2, 1)
+
+
+def marker(kind: str, minute: str, period: int) -> dict[str, Any]:
+    """A key event that isn't a goal or card, such as "end-regular-time" or "start-shootout"."""
+    return key_event(kind, kind, HOME_ID, "", minute, period)
+
+
+def test_penalties_straight_after_90_minutes_have_no_extra_time_score() -> None:
+    # Argentina 1-1 Ecuador (event 703946), Copa América 2024 quarter-final: no extra time.
+    # As ESPN sends it: five score slots a side, the extra-time ones zero-filled though extra time
+    # wasn't played, then the shoot-out; the key events skip from period 2 to the shoot-out (5).
+    details = match_details(
+        home_score="1",
+        away_score="1",
+        home_lines=[1, 0, 0, 0, 4],
+        away_lines=[0, 1, 0, 0, 2],
+        home_shootout=4.0,
+        away_shootout=2.0,
+        status_name="STATUS_FINAL_PEN",
+        notes=[{"type": "event-ingest-note", "text": "Argentina advance 4-2 on penalties."}],
+        key_events=[
+            goal(HOME_ID, "Ann Striker", "35'", 1),
+            marker("halftime", "45'+3'", 1),
+            goal(AWAY_ID, "Bea Forward", "90'+1'", 2),
+            marker("end-regular-time", "90'+8'", 2),
+            marker("start-shootout", "90'", 5),
+            marker("end-match", "98'", 5),
+        ],
+    )
+    match = parse_match(details)
+    assert match.finish == "penalties"
+    assert (match.half_time, match.full_time) == (Score(1, 0), Score(1, 1))
+    assert match.after_extra_time is None
+    assert match.penalties == Score(4, 2)
+
+
+def test_a_scoreless_extra_time_is_known_from_its_key_events() -> None:
+    # Chelsea 0-0 Liverpool (event 634288), FA Cup final 2022: 120 goalless minutes, then
+    # penalties. Its score slots look like the Copa quarter-final's; its key events don't.
+    details = match_details(
+        home_score="0",
+        away_score="0",
+        home_lines=[0, 0, 0, 0, 5],
+        away_lines=[0, 0, 0, 0, 6],
+        home_shootout=5.0,
+        away_shootout=6.0,
+        status_name="STATUS_FINAL_PEN",
+        notes=[{"type": "event-ingest-note", "text": "Liverpool win 6-5 on penalties."}],
+        key_events=[
+            marker("end-regular-time", "90'+4'", 2),
+            marker("start-extra-time", "90'", 3),
+            marker("halftime-extra-time", "105'+1'", 3),
+            marker("start-2nd-half-extra-time", "105'", 4),
+            marker("end-extra-time", "120'+2'", 4),
+            marker("start-shootout", "120'", 5),
+        ],
+    )
+    match = parse_match(details)
+    assert match.finish == "penalties"
+    assert (match.half_time, match.full_time) == (Score(0, 0), Score(0, 0))
+    assert match.after_extra_time == Score(0, 0)
+    assert match.penalties == Score(5, 6)
+
+
+def test_without_score_slots_or_extra_time_events_extra_time_is_unknown() -> None:
+    match = parse_match(
+        match_details(
+            home_score="1",
+            away_score="1",
+            home_shootout=4.0,
+            away_shootout=2.0,
+            status_name="STATUS_FINAL_PEN",
+            key_events=[goal(HOME_ID, "Ann", "35'", 1), goal(AWAY_ID, "Bea", "90'+1'", 2)],
+        )
+    )
+    assert (match.full_time, match.after_extra_time) == (Score(1, 1), None)
+
+
+def test_a_match_at_half_time_has_no_full_time_score() -> None:
+    match = parse_match(
+        match_details(
+            home_score="1",
+            away_score="0",
+            home_lines=[1, 0],
+            away_lines=[0, 0],
+            state="in",
+            status_name="STATUS_HALFTIME",
+            period=2,
+            key_events=[goal(HOME_ID, "Ann Striker", "12'", 1)],
+        )
+    )
+    assert match.status == "in_progress"
+    assert (match.half_time, match.full_time, match.after_extra_time) == (Score(1, 0), None, None)
+
+
+@pytest.mark.parametrize(
+    ("status_name", "period", "stages"),
+    [
+        ("STATUS_FIRST_HALF", 1, (None, None)),
+        ("STATUS_SECOND_HALF", 2, (Score(1, 0), None)),
+        ("STATUS_FIRST_HALF_EXTRA_TIME", 3, (Score(1, 0), Score(1, 1))),
+        ("STATUS_SECOND_HALF", None, (None, None)),
+    ],
+)
+def test_a_live_match_has_the_score_of_each_stage_thats_over(
+    status_name: str, period: int | None, stages: tuple[Score | None, Score | None]
+) -> None:
+    match = parse_match(
+        match_details(
+            home_score="1",
+            away_score="1",
+            state="in",
+            status_name=status_name,
+            period=period,
+            key_events=[goal(HOME_ID, "Ann", "12'", 1), goal(AWAY_ID, "Bea", "50'", 2)],
+        )
+    )
+    assert (match.half_time, match.full_time) == stages
+    assert match.after_extra_time is None
 
 
 def test_own_goals_count_for_the_other_side_and_cards_are_read() -> None:
