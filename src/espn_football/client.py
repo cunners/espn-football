@@ -247,7 +247,9 @@ class ESPNFootball:
             items.extend(found)
             pages = whole_number(payload.get("pageCount"), "plays pageCount") or 1
             if pages > PLAYS_MAX_PAGES:
-                raise ESPNFootballParseError(f"plays: {pages} pages, more than {PLAYS_MAX_PAGES}")
+                raise ESPNFootballParseError(
+                    f"plays: pageCount {pages!r:.20} is more than {PLAYS_MAX_PAGES} pages"
+                )
             page += 1
         return {"count": len(items), "items": items}
 
