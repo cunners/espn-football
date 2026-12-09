@@ -77,9 +77,10 @@ class ESPNFootball:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         """`retries` is how many more times a request is tried after a network error, a rate
-        limit or a server error (waiting 1 s, then 2 s…). `timeout` is for the client's own
-        `httpx.Client`. Pass `http` to share a client or to test with `httpx.MockTransport`: give
-        it `base_url=BASE_URL`, and close it yourself (`close()` only closes the client's own)."""
+        limit or a server error (waiting 1 s, then 2 s… up to a minute). `timeout` is for the
+        client's own `httpx.Client`. Pass `http` to share a client or to test with
+        `httpx.MockTransport`: give it `base_url=BASE_URL`, and close it yourself (`close()` only
+        closes the client's own)."""
         if retries < 0:
             raise ValueError(f"retries must be 0 or more, not {retries}")
         self._own_http = http is None

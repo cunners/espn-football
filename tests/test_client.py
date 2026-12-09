@@ -11,6 +11,7 @@ from payloads import match_details, schedule, schedule_event, team
 from espn_football import (
     BASE_URL,
     MATCH_PARTS,
+    MAX_RETRY_WAIT,
     SCOREBOARD_LIMIT,
     ESPNFootball,
     ESPNFootballConnectionError,
@@ -283,6 +284,22 @@ def test_server_errors_are_retried_then_raised() -> None:
 def test_a_retry_that_works_returns_the_data() -> None:
     answers = iter([httpx.Response(500), httpx.Response(200, json=match_details())])
     assert client(lambda request: next(answers)).match("9001").id == "9001"
+
+
+def test_waits_between_retries_double_up_to_a_minute() -> None:
+    waits: list[float] = []
+    espn = ESPNFootball(
+        retries=1025,  # past the point 2.0 ** n overflows a float
+        http=httpx.Client(
+            base_url=BASE_URL, transport=httpx.MockTransport(lambda r: httpx.Response(503))
+        ),
+        sleep=waits.append,
+    )
+    with pytest.raises(ESPNFootballConnectionError, match="503"):
+        espn.get_team("1")
+    assert waits[:8] == [1, 2, 4, 8, 16, 32, 60, 60]
+    assert len(waits) == 1025
+    assert max(waits) == MAX_RETRY_WAIT == 60
 
 
 def test_rate_limiting_has_its_own_error() -> None:

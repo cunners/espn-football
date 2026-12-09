@@ -18,10 +18,13 @@ from espn_football.exceptions import (
 
 log = logging.getLogger(__name__)
 
+MAX_RETRY_WAIT = 60.0
+"""The longest wait between tries, in seconds: waits double from 1 s up to this, then stay at it."""
+
 
 class Transport:
     """GETs JSON objects from ESPN. Network errors, rate limits (429) and server errors (5xx) are
-    tried again `retries` times, waiting 1 s, then 2 s, 4 s…"""
+    tried again `retries` times, waiting 1 s, then 2 s, 4 s… up to `MAX_RETRY_WAIT` (60 s)."""
 
     def __init__(
         self,
@@ -51,7 +54,8 @@ class Transport:
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _wait(self, attempt: int, why: str) -> None:
-        delay = 2.0**attempt
+        # Doubling stops at the cap before it's computed: 2.0 ** 1025 overflows a float.
+        delay = MAX_RETRY_WAIT if attempt >= 6 else min(2.0**attempt, MAX_RETRY_WAIT)
         log.debug("Retrying in %.0f s after %s", delay, why)
         self._sleep(delay)
 
