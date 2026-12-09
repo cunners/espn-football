@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Retries honour the response's `Retry-After` header (seconds or an HTTP date): a 429 with `Retry-After: 30` was retried after 1 s. Without the header, or with one that can't be read, the wait is 1 s, 2 s, 4 s… up to `MAX_RETRY_WAIT` (60 s) as before. Leading zeros are allowed (`000030` is 30 s). A `Retry-After` longer than `MAX_RETRY_WAIT` raises the response's error at once (`ESPNFootballTooManyRequestsError` for a 429) instead of retrying sooner than asked.
+
 ## 0.3.0 (2026-12-09)
 
 - Stage scores are only given when ESPN's data establishes them and the stage is over. A finished match without extra time has its final score as `full_time` even when ESPN's goal list is incomplete; goals that don't account for the score, and per-period scores that don't add up to it, are no longer used. A shoot-out straight after 90 minutes no longer gives an `after_extra_time` score (Copa América 2024: Argentina–Ecuador): ESPN sends zero scores for both periods of extra time in any match decided on penalties, so extra time now counts as played only when something happened in it (a key event in period 3 or 4, such as the start of the goalless extra time in the 2022 FA Cup final, a score in it, or an after-extra-time status or note), and a live match has no `full_time` until the second half is over (one at half time had one).
