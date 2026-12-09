@@ -4,6 +4,7 @@
 
 - Published to PyPI: `pip install espn-football`.
 - README: personal, non-commercial use, in line with ESPN's terms.
+- README: every method's full signature and which accept `"all"`; that `day` is a `datetime.date` and `season` is ignored with `fixtures=True`; what callers can rely on (a part left out by `get_match_parts` against None from a single-part method, how far back ESPN's data goes, when typed scores are None); and the client's settings (`timeout`, `retries`, `close()`, bringing your own `httpx.Client`). The example copes with an empty season.
 
 ## 0.1.1 (2026-12-09)
 
