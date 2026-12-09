@@ -226,9 +226,10 @@ was called that season ("English Carling Cup" in 2009/10), `stage` the round ("S
 
 ### Errors
 
-Everything the package raises is an `ESPNFootballError`; nothing else escapes, whatever ESPN
-sends. `ValueError` is raised only for arguments the caller got wrong (a scoreboard `limit` out
-of range).
+Whatever ESPN sends (or fails to send), the package raises only an `ESPNFootballError`. Arguments
+the caller got wrong raise Python's own errors, before any request: `ValueError` for a value out
+of range (`retries` below 0, a scoreboard `limit` outside 1 to 1,000) and `TypeError` for the
+wrong type (a `day` that isn't a `datetime.date`).
 
 | Error | When |
 |---|---|
@@ -258,7 +259,13 @@ return a model or raise `ESPNFootballParseError`, for any input. A required fiel
 or of the wrong type (a club's id, a match's competitors, a shoot-out score that isn't a whole
 number) raises it, naming the field. An optional one that's missing, `null` or unreadable is
 read as None, and an optional list that's `null` or holds things other than objects (notes,
-logos, key events, per-half scores) is read without them.
+logos, key events, per-half scores) is read without them. Numbers must be finite: a score or
+attendance of infinity (`1e309` in ESPN's JSON decodes to it) is unreadable, so None.
+
+The client methods that read ESPN's JSON themselves keep the same promise: a scoreboard whose
+`events` isn't a list, or plays whose `items` isn't a list or whose `pageCount` isn't a whole
+number, raise `ESPNFootballParseError`. `get_plays` stops at an empty page and reads at most
+`PLAYS_MAX_PAGES` (50) pages, so a wrong page count can't make it ask without end.
 
 ## Develop
 

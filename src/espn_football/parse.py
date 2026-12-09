@@ -7,6 +7,7 @@ the field; anything optional that's missing or unreadable is read as None (or le
 list). An unforeseen shape is caught at the boundary (`_boundary`) and raised the same way."""
 
 import functools
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -72,7 +73,14 @@ def _boundary[**P, R](what: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
                 return parse(*args, **kwargs)
             except ESPNFootballParseError:
                 raise
-            except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+            except (
+                ArithmeticError,
+                AttributeError,
+                IndexError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ) as error:
                 raise ESPNFootballParseError(f"{what}: unexpected shape ({error})") from error
 
         return guarded
@@ -261,7 +269,7 @@ def _sides(competition: Json, status: Status) -> tuple[Side, Side]:
         by_side[side] = Side(
             team=parse_team(_need(competitor, "team", "competitor")),
             score=None if status == "scheduled" else _int(competitor.get("score")),
-            penalties=_count_of(competitor.get("shootoutScore"), f"{side} shootoutScore"),
+            penalties=whole_number(competitor.get("shootoutScore"), f"{side} shootoutScore"),
         )
     if set(by_side) != {"home", "away"}:
         raise ESPNFootballParseError(f"competition: sides {sorted(by_side)}, not home and away")
@@ -384,7 +392,7 @@ def _minute(event: Json) -> Minute:
     found = _MINUTE.match(str(clock.get("displayValue", "")).strip())
     if found:
         minute, added = int(found.group(1)), int(found.group(2)) if found.group(2) else None
-    elif isinstance(clock.get("value"), int | float):
+    elif isinstance(clock.get("value"), int | float) and math.isfinite(clock["value"]):
         minute, added = int(clock["value"] // 60) + 1, None
     else:
         raise ESPNFootballParseError(f"event: no readable clock in {clock!r}")
@@ -427,18 +435,19 @@ def _text(value: Any) -> str | None:
     return str(value) if isinstance(value, str | int | float) and value != "" else None
 
 
-def _count_of(value: Any, where: str) -> int | None:
-    """A whole number ESPN may leave out (None), but that must be readable when it's there."""
+def whole_number(value: Any, where: str) -> int | None:
+    """A count ESPN may leave out (None), but that must be readable when it's there: a whole
+    number, 0 or more, finite ("4", 4.0 and 4 are all 4)."""
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int | float | str):
-        raise ESPNFootballParseError(f"{where}: unreadable {value!r}")
+        raise ESPNFootballParseError(f"{where}: unreadable {value!r:.60}")
     try:
         number = float(value)
     except ValueError as error:
-        raise ESPNFootballParseError(f"{where}: unreadable {value!r}") from error
-    if not number.is_integer() or number < 0:
-        raise ESPNFootballParseError(f"{where}: unreadable {value!r}")
+        raise ESPNFootballParseError(f"{where}: unreadable {value!r:.60}") from error
+    if not math.isfinite(number) or not number.is_integer() or number < 0:
+        raise ESPNFootballParseError(f"{where}: unreadable {value!r:.60}")
     return int(number)
 
 
@@ -466,9 +475,10 @@ def _int(value: Any) -> int | None:
     if isinstance(value, Mapping):
         value = value.get("value", value.get("displayValue"))
     try:
-        return None if value is None or value == "" else int(float(value))
+        number = None if value is None or value == "" else float(value)
     except (TypeError, ValueError):
         return None
+    return int(number) if number is not None and math.isfinite(number) else None
 
 
 def _attendance(value: Any) -> int | None:

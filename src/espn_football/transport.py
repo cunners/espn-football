@@ -73,7 +73,7 @@ def _not_found(response: httpx.Response) -> bool:
         return False
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
     return isinstance(body, dict) and body.get("code") == ESPN_NOT_FOUND
 
@@ -89,7 +89,7 @@ def _json(response: httpx.Response, url: str, params: Mapping[str, str] | None) 
         raise ESPNFootballConnectionError(f"ESPN answered {status} for {url}", response)
     try:
         payload = response.json()
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:  # RecursionError: nested too deep to decode
         raise ESPNFootballParseError(f"{url}: not JSON") from error
     if not isinstance(payload, dict):
         raise ESPNFootballParseError(f"{url}: not a JSON object")

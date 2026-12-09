@@ -59,6 +59,22 @@ def test_a_null_competitors_list_is_a_parse_error() -> None:
         parse_match(details)
 
 
+def test_an_infinite_score_is_unreadable_not_an_overflow() -> None:
+    """1e309 in ESPN's JSON decodes to infinity, which can't be a whole number."""
+    details = match_details()
+    details["header"]["competitions"][0]["competitors"][0]["score"] = float("inf")
+    details["gameInfo"]["attendance"] = "1e309"
+    match = parse_match(details)
+    assert match.home.score is None, "an unreadable score is unknown"
+    assert match.attendance is None
+
+
+def test_an_infinite_shootout_score_is_a_parse_error() -> None:
+    details = match_details(home_shootout=float("inf"))
+    with pytest.raises(ESPNFootballParseError, match="shootoutScore"):
+        parse_match(details)
+
+
 def test_a_payload_that_isnt_an_object_is_a_parse_error() -> None:
     for parse in (parse_match, parse_schedule, parse_teams, parse_team):
         with pytest.raises(ESPNFootballParseError):
@@ -67,7 +83,22 @@ def test_a_payload_that_isnt_an_object_is_a_parse_error() -> None:
 
 # The sweep
 
-BREAKAGES: tuple[Any, ...] = (None, [], {}, "x", 7, -1.5, True, [None], [7], ["x"], {"x": None})
+BREAKAGES: tuple[Any, ...] = (
+    None,
+    [],
+    {},
+    "x",
+    7,
+    -1.5,
+    True,
+    float("inf"),  # JSON's 1e309 decodes to infinity
+    float("nan"),
+    "1e309",
+    [None],
+    [7],
+    ["x"],
+    {"x": None},
+)
 
 
 def paths(data: Any, prefix: tuple[Any, ...] = ()) -> Iterator[tuple[Any, ...]]:
