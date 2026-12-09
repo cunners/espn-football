@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 (2026-12-09)
+
+- Published to PyPI: `pip install espn-football`.
+- README: personal, non-commercial use, in line with ESPN's terms.
+
 ## 0.1.1 (2026-12-09)
 
 - `get_scoreboard` no longer cuts off at 100 matches: it asks ESPN for up to 1,000 (`SCOREBOARD_LIMIT`), takes a smaller `limit`, refuses a larger one (ESPN only returns 25 matches if the limit > 1000), and logs a warning when a scoreboard comes back full and may be incomplete.

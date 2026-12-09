@@ -15,9 +15,9 @@ an `ESPNFootballParseError` naming what's missing, so a fix is usually a small r
 ## Install
 
 ```sh
-uv add "espn-football @ git+https://github.com/cunners/espn-football@v0.1.0"
+uv add espn-football
 # or
-pip install "git+https://github.com/cunners/espn-football@v0.1.0"
+pip install espn-football
 ```
 
 Needs Python 3.12+ and [httpx](https://www.python-httpx.org/).
@@ -175,12 +175,18 @@ shape, add the new shape to the payload builders, fix `parse.py`, and release.
 Bump `version` in `pyproject.toml`, add a line to `CHANGELOG.md`, then tag:
 
 ```sh
-git tag v0.1.1 && git push origin v0.1.1
+git tag v0.1.2 && git push origin v0.1.2
 ```
 
-The release workflow checks and builds it and publishes a GitHub release; projects pinned to a
-tag update to the new one.
+The release workflow checks and builds it, publishes it to
+[PyPI](https://pypi.org/project/espn-football/) (trusted publishing from the `pypi` environment:
+no token is stored) and creates a GitHub release.
 
 ## Licence
 
-MIT. Not affiliated with ESPN; the data and badges are ESPN's and the clubs'.
+MIT. Not affiliated with, endorsed by or connected to ESPN; the data and badges are ESPN's and
+the clubs'.
+
+This package is for personal, non-commercial use. It reads ESPN's public but undocumented feed,
+and you are responsible for using it in line with ESPN's terms of use. Keep requests modest:
+the client identifies itself and backs off when ESPN limits it.
