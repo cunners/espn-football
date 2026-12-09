@@ -283,7 +283,7 @@ shape, add the new shape to the payload builders, fix `parse.py`, and release.
 Bump `version` in `pyproject.toml`, add a line to `CHANGELOG.md`, then tag:
 
 ```sh
-git tag v0.1.2 && git push origin v0.1.2
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 The release workflow checks and builds it, publishes it to
