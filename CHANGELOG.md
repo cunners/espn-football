@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-09)
 
 - Retries honour the response's `Retry-After` header (seconds or an HTTP date): a 429 with `Retry-After: 30` was retried after 1 s. Without the header, or with one that can't be read, the wait is 1 s, 2 s, 4 s… up to `MAX_RETRY_WAIT` (60 s) as before. Leading zeros are allowed (`000030` is 30 s). A `Retry-After` longer than `MAX_RETRY_WAIT` raises the response's error at once (`ESPNFootballTooManyRequestsError` for a 429) instead of retrying sooner than asked.
 
