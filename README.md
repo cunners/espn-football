@@ -74,7 +74,7 @@ ESPNFootball(timeout=30.0, retries=2, http=None, sleep=time.sleep)
 | Argument | Meaning |
 |---|---|
 | `timeout` | Seconds before a request gives up, for the client's own `httpx.Client`. |
-| `retries` | How many more times a request is tried after a network error, a rate limit (429) or a server error (5xx), waiting 1 s, 2 s, 4 s… between tries, at most `MAX_RETRY_WAIT` (60 s): `retries=2` means up to 3 tries. Other errors (404 and other 4xx) are raised at once. |
+| `retries` | How many more times a request is tried after a network error, a rate limit (429) or a server error (5xx): `retries=2` means up to 3 tries. Between tries it waits as long as the response's `Retry-After` header says (seconds or a date), when the server sends one; otherwise 1 s, 2 s, 4 s…, at most `MAX_RETRY_WAIT` (60 s). A `Retry-After` longer than `MAX_RETRY_WAIT` raises the error at once (`ESPNFootballTooManyRequestsError` for a 429), with the response on its `response`. Other errors (404 and other 4xx) are raised at once. |
 | `http` | An `httpx.Client` to use instead of the client's own (see below). |
 | `sleep` | What waits between retries; pass a no-op in tests. |
 
@@ -290,7 +290,7 @@ shape, add the new shape to the payload builders, fix `parse.py`, and release.
 Bump `version` in `pyproject.toml`, add a line to `CHANGELOG.md`, then tag:
 
 ```sh
-git tag v0.3.0 && git push origin v0.3.0
+git tag v0.3.1 && git push origin v0.3.1
 ```
 
 The release workflow checks and builds it, publishes it to

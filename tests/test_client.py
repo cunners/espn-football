@@ -1,7 +1,7 @@
 import contextlib
 import json
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
@@ -21,6 +21,7 @@ from espn_football import (
     ESPNFootballTooManyRequestsError,
     MatchPart,
 )
+from espn_football.transport import Transport
 
 
 def client(handler: Callable[[httpx.Request], httpx.Response], retries: int = 2) -> ESPNFootball:
@@ -318,3 +319,98 @@ def test_network_errors_are_connection_errors() -> None:
 def test_a_body_that_isnt_json_is_a_parse_error() -> None:
     with pytest.raises(ESPNFootballParseError):
         client(lambda request: httpx.Response(200, text="<html>")).get_match_details("1")
+
+
+NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+
+
+def retrying(
+    *answers: httpx.Response, retries: int = 2
+) -> tuple[Transport, list[float], list[httpx.Request]]:
+    """A transport answering with `answers` in turn (the last one again after that), recording
+    its waits and requests, at a fixed time (`NOW`)."""
+    waits: list[float] = []
+    asked: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return answers[min(len(asked), len(answers)) - 1]
+
+    http = httpx.Client(base_url=BASE_URL, transport=httpx.MockTransport(handler))
+    return Transport(http, retries, waits.append, now=lambda: NOW), waits, asked
+
+
+def test_a_retry_waits_as_long_as_retry_after_says() -> None:
+    transport, waits, _ = retrying(
+        httpx.Response(429, headers={"Retry-After": "30"}), httpx.Response(200, json={"ok": 1})
+    )
+    assert transport.get("/x") == {"ok": 1}
+    assert waits == [30]
+
+
+def test_a_server_errors_retry_after_is_honoured_too() -> None:
+    transport, waits, _ = retrying(
+        httpx.Response(503, headers={"Retry-After": "5"}), httpx.Response(200, json={})
+    )
+    transport.get("/x")
+    assert waits == [5]
+
+
+@pytest.mark.parametrize(
+    ("header", "wait"),
+    [
+        ("Wed, 09 Dec 2026 12:00:30 GMT", 30),
+        ("Wed, 09 Dec 2026 11:00:00 GMT", 0),  # already past
+        ("Wed, 09 Dec 2026 12:01:00 -0000", 60),
+        (" 60 ", 60),  # the cap itself is honoured
+        ("000000000000000030", 30),  # leading zeros don't make it longer
+        ("0" * 5000 + "30", 30),
+        ("0", 0),
+        ("000", 0),
+    ],
+)
+def test_retry_after_in_seconds_or_as_a_date(header: str, wait: float) -> None:
+    transport, waits, _ = retrying(
+        httpx.Response(429, headers={"Retry-After": header}), httpx.Response(200, json={})
+    )
+    transport.get("/x")
+    assert waits == [wait]
+
+
+@pytest.mark.parametrize(
+    "header", ["", "-5", "1.5", "soon", "30, 30", "Wed, 32 Dec 2026 12:00:30 GMT", "²"]
+)
+def test_an_unreadable_retry_after_falls_back_to_doubling_waits(header: str) -> None:
+    # As bytes, the way a server sends it: httpx refuses a non-ASCII `str` header.
+    transport, waits, _ = retrying(httpx.Response(503, headers={b"Retry-After": header.encode()}))
+    with pytest.raises(ESPNFootballConnectionError, match="503"):
+        transport.get("/x")
+    assert waits == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["61", "3600", "000000000000000061", "9" * 400, "9" * 5000, "Fri, 31 Dec 9999 23:59:59 GMT"],
+)
+def test_a_retry_after_longer_than_the_cap_raises_at_once(header: str) -> None:
+    transport, waits, asked = retrying(httpx.Response(429, headers={"Retry-After": header}))
+    with pytest.raises(ESPNFootballTooManyRequestsError, match="MAX_RETRY_WAIT") as raised:
+        transport.get("/x")
+    assert (waits, len(asked)) == ([], 1)
+    assert raised.value.response.headers["Retry-After"] == header
+
+
+def test_a_server_error_asking_for_too_long_a_wait_is_a_connection_error() -> None:
+    transport, waits, _ = retrying(httpx.Response(503, headers={"Retry-After": "120"}))
+    with pytest.raises(ESPNFootballConnectionError, match=r"503.*Retry-After '120'"):
+        transport.get("/x")
+    assert waits == []
+
+
+def test_retry_after_on_the_last_try_doesnt_wait() -> None:
+    transport, waits, asked = retrying(
+        httpx.Response(429, headers={"Retry-After": "30"}), retries=0
+    )
+    with pytest.raises(ESPNFootballTooManyRequestsError):
+        transport.get("/x")
+    assert (waits, len(asked)) == ([], 1)
