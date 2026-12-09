@@ -85,6 +85,26 @@ def test_integers_too_large_for_a_float_are_read_exactly() -> None:
     assert match.home.penalties == 10**400
 
 
+def test_scores_sent_as_text_are_read_exactly() -> None:
+    """2**53 + 1 is the first integer a float can't hold: as text it must not pass through one."""
+    details = match_details(away_lines=[0, 1])
+    competitor = details["header"]["competitions"][0]["competitors"][0]
+    competitor["score"] = "9007199254740993"
+    competitor["linescores"] = [{"displayValue": "9007199254740993"}, {"displayValue": "0"}]
+    details["gameInfo"]["attendance"] = "9007199254740993"
+    match = parse_match(details)
+    assert match.home.score == 9007199254740993
+    assert match.attendance == 9007199254740993
+    assert match.half_time is not None
+    assert match.half_time.home == 9007199254740993
+
+
+def test_scores_written_as_fractions_are_still_read() -> None:
+    details = match_details()
+    details["header"]["competitions"][0]["competitors"][0]["score"] = "2.0"
+    assert parse_match(details).home.score == 2
+
+
 def test_a_payload_that_isnt_an_object_is_a_parse_error() -> None:
     for parse in (parse_match, parse_schedule, parse_teams, parse_team):
         with pytest.raises(ESPNFootballParseError):

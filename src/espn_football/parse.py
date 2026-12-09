@@ -489,12 +489,20 @@ def _time(text: str) -> datetime:
 
 
 def _int(value: Any) -> int | None:
+    """A number ESPN may send as an int, a float or text (a score: 2, 2.0, "2", or an object
+    holding one), read leniently: a fraction is cut to its whole part, and anything unreadable
+    or infinite is None. Integers and plain digits are read exactly, never through a float."""
     if isinstance(value, Mapping):
         value = value.get("value", value.get("displayValue"))
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            pass  # not plain digits ("2.0", "1e3"), or more digits than Python reads
     try:
         number = None if value is None or value == "" else float(value)
     except (TypeError, ValueError):
