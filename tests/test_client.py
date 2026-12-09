@@ -218,8 +218,10 @@ def test_plays_stop_at_an_empty_page() -> None:
 
 
 def test_json_nested_too_deep_to_decode_is_a_parse_error() -> None:
+    """Too deep for Python's decoder on some platforms (RecursionError, "not JSON"); where it
+    decodes, a list isn't an object. A parse error either way."""
     body = b"[" * 100_000 + b"]" * 100_000
-    with pytest.raises(ESPNFootballParseError, match="not JSON"):
+    with pytest.raises(ESPNFootballParseError):
         client(lambda request: httpx.Response(200, content=body)).get_team("1")
 
 
