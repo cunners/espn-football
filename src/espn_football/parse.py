@@ -440,15 +440,32 @@ def whole_number(value: Any, where: str) -> int | None:
     number, 0 or more, finite ("4", 4.0 and 4 are all 4)."""
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int | float | str):
+    number = _whole(value)
+    if number is None or number < 0:
         raise ESPNFootballParseError(f"{where}: unreadable {value!r:.60}")
+    return number
+
+
+def _whole(value: Any) -> int | None:
+    """A whole number from an int, a float or text, read exactly: integers (however large) stay
+    integers, never passing through a float, which can't hold a large one. None if it isn't one
+    (a fraction, infinity, NaN, a bool, anything else)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            pass  # not plain digits ("4.0", "1e3"), or more digits than Python reads
+    if not isinstance(value, float | str):
+        return None
     try:
         number = float(value)
-    except ValueError as error:
-        raise ESPNFootballParseError(f"{where}: unreadable {value!r:.60}") from error
-    if not math.isfinite(number) or not number.is_integer() or number < 0:
-        raise ESPNFootballParseError(f"{where}: unreadable {value!r:.60}")
-    return int(number)
+    except ValueError:
+        return None
+    return int(number) if math.isfinite(number) and number.is_integer() else None
 
 
 def _first(items: Any, where: str) -> Json:
@@ -474,6 +491,10 @@ def _time(text: str) -> datetime:
 def _int(value: Any) -> int | None:
     if isinstance(value, Mapping):
         value = value.get("value", value.get("displayValue"))
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
     try:
         number = None if value is None or value == "" else float(value)
     except (TypeError, ValueError):

@@ -75,6 +75,16 @@ def test_an_infinite_shootout_score_is_a_parse_error() -> None:
         parse_match(details)
 
 
+def test_integers_too_large_for_a_float_are_read_exactly() -> None:
+    details = match_details(home_shootout=4)
+    competitor = details["header"]["competitions"][0]["competitors"][0]
+    competitor["score"] = 10**400
+    competitor["shootoutScore"] = 10**400
+    match = parse_match(details)
+    assert match.home.score == 10**400
+    assert match.home.penalties == 10**400
+
+
 def test_a_payload_that_isnt_an_object_is_a_parse_error() -> None:
     for parse in (parse_match, parse_schedule, parse_teams, parse_team):
         with pytest.raises(ESPNFootballParseError):
@@ -94,6 +104,8 @@ BREAKAGES: tuple[Any, ...] = (
     float("inf"),  # JSON's 1e309 decodes to infinity
     float("nan"),
     "1e309",
+    10**400,  # a JSON integer too large for a float
+    "9" * 400,
     [None],
     [7],
     ["x"],

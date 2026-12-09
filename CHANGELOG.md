@@ -6,7 +6,7 @@
 - `team()` raises `ESPNFootballNotFoundError` for an unknown club: ESPN answers it with HTTP 200 and `{}` (which `get_team` returns as it is).
 - ESPN's not-found code in a server error (`500` with `{"code": 2404}`, for an unknown club's schedule) raises `ESPNFootballNotFoundError` at once instead of being retried and raised as a connection error.
 - `get_scoreboard` and `get_plays` check the JSON they read themselves: `events` or `items` that isn't a list, or a `pageCount` that isn't a whole number, raise `ESPNFootballParseError` (they raised `TypeError` and `ValueError`). `get_plays` stops at an empty page and reads at most 50 pages.
-- Numbers must be finite: a score or attendance of `1e309` (infinity) is read as unknown, and a shoot-out score of infinity raises `ESPNFootballParseError` (both raised `OverflowError`).
+- Numbers must be finite: a score or attendance of `1e309` (infinity) is read as unknown, and a shoot-out score of infinity raises `ESPNFootballParseError` (both raised `OverflowError`). Integers are read exactly, never through a float, so one too large for a float (a 400-digit `pageCount`) meets the page cap instead of raising `OverflowError`.
 - JSON nested too deep to decode raises `ESPNFootballParseError` (it raised `RecursionError`).
 - Wrong arguments are refused before any request: `retries` below 0 raises `ValueError` (it raised `AssertionError`), and a `day` that isn't a `datetime.date` raises `TypeError` (it raised `AttributeError`).
 - README: what's raised when, and how ESPN answers for things that don't exist.

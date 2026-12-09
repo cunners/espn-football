@@ -210,6 +210,13 @@ def test_a_page_count_past_the_most_pages_is_a_parse_error_not_endless_requests(
     assert len(seen) == 1
 
 
+def test_a_page_count_too_large_for_a_float_still_meets_the_page_cap() -> None:
+    """A JSON integer of 400 digits can't become a float: it's read as the integer it is."""
+    text = '{"items": [{"id": "1"}], "pageCount": ' + "9" * 400 + "}"
+    with pytest.raises(ESPNFootballParseError, match="more than 50"):
+        client(lambda request: httpx.Response(200, text=text)).get_plays("1")
+
+
 def test_plays_stop_at_an_empty_page() -> None:
     seen: list[httpx.URL] = []
     plays = recording(seen, {"items": [], "pageCount": 5}).get_plays("1")
@@ -240,7 +247,9 @@ def test_wrong_arguments_raise_value_or_type_errors() -> None:
         recording([], {"events": []}).get_scoreboard(day="2024-08-24")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("value", [None, 42, "x", {}, [None], [7], float("inf"), 10**9, True])
+@pytest.mark.parametrize(
+    "value", [None, 42, "x", {}, [None], [7], float("inf"), 10**9, 10**400, "9" * 400, True]
+)
 @pytest.mark.parametrize("field", ["events", "items", "pageCount"])
 def test_client_reads_of_espn_s_json_give_data_or_espn_errors(field: str, value: object) -> None:
     payload = {"events": [], "items": [{"id": "1"}], "pageCount": 1} | {field: value}

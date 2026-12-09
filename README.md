@@ -260,7 +260,8 @@ or of the wrong type (a club's id, a match's competitors, a shoot-out score that
 number) raises it, naming the field. An optional one that's missing, `null` or unreadable is
 read as None, and an optional list that's `null` or holds things other than objects (notes,
 logos, key events, per-half scores) is read without them. Numbers must be finite: a score or
-attendance of infinity (`1e309` in ESPN's JSON decodes to it) is unreadable, so None.
+attendance of infinity (`1e309` in ESPN's JSON decodes to it) is unreadable, so None. Integers
+are read exactly, however large.
 
 The client methods that read ESPN's JSON themselves keep the same promise: a scoreboard whose
 `events` isn't a list, or plays whose `items` isn't a list or whose `pageCount` isn't a whole
