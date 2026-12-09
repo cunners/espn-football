@@ -4,6 +4,7 @@ Each `get_*` method returns ESPN's JSON as it is, for any use; the methods witho
 (`teams`, `team`, `schedule`, `match`) return it parsed into the typed models
 (`espn_football.models`). ESPN's feed needs no key or account."""
 
+import logging
 import time
 from collections.abc import Callable, Iterable
 from datetime import date
@@ -38,6 +39,13 @@ whichever competition it's in."""
 
 PLAYS_PAGE = 1000
 """Plays asked for a page at a time; ESPN allows up to 1,000."""
+
+SCOREBOARD_LIMIT = 1000
+"""The most matches ESPN returns from one scoreboard request, and the default asked for. Without a
+limit ESPN returns at most 100, which a busy day across every competition ("all") exceeds; above
+1,000 it ignores the limit and returns 25."""
+
+log = logging.getLogger(__name__)
 
 try:
     __version__ = version("espn-football")
@@ -102,10 +110,26 @@ class ESPNFootball:
         current one."""
         return self._get(f"{STANDINGS_URL}/{league}/standings", _season(season))
 
-    def get_scoreboard(self, league: str = ALL, day: date | None = None) -> dict[str, Any]:
-        """The matches on a day (None: today, as ESPN reckons it), with their scores."""
-        params = {"dates": day.strftime("%Y%m%d")} if day else {}
-        return self._get(f"/{league}/scoreboard", params)
+    def get_scoreboard(
+        self, league: str = ALL, day: date | None = None, limit: int = SCOREBOARD_LIMIT
+    ) -> dict[str, Any]:
+        """The matches on a day (None: today, as ESPN reckons it), with their scores, up to
+        `limit` (1 to `SCOREBOARD_LIMIT`). ESPN gives no total, so a scoreboard holding exactly
+        `limit` matches may have been cut short: that's logged as a warning."""
+        if not 1 <= limit <= SCOREBOARD_LIMIT:
+            raise ValueError(f"limit must be 1 to {SCOREBOARD_LIMIT}, not {limit}")
+        params = {"limit": str(limit)}
+        if day:
+            params["dates"] = day.strftime("%Y%m%d")
+        payload = self._get(f"/{league}/scoreboard", params)
+        if len(payload.get("events") or ()) >= limit:
+            log.warning(
+                "The %s scoreboard for %s holds %d matches, the limit: there may be more",
+                league,
+                day or "today",
+                limit,
+            )
+        return payload
 
     def get_news(self, league: str = ALL) -> dict[str, Any]:
         """ESPN's latest news stories for a league."""

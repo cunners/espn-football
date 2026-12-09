@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (2026-12-09)
+
+- `get_scoreboard` no longer cuts off at 100 matches: it asks ESPN for up to 1,000 (`SCOREBOARD_LIMIT`), takes a smaller `limit`, refuses a larger one (ESPN would return 25), and logs a warning when a scoreboard comes back full and may be incomplete.
+
 ## 0.1.0 (2026-12-09)
 
 - First release. One method per kind of ESPN data, returning ESPN's JSON as it is: a league's clubs, table, scoreboard and news; a club, its squad and its schedule (results and fixtures across league and cups); a match's details in full, each part of them on its own (`MatchPart`: header, key events, info, line-ups, commentary, team stats, leaders, odds, pick centre, standings, last five games, season series, news, article, broadcasts, videos) or several from one request (`get_match_parts`); and every play of a match (ESPN's core API).
