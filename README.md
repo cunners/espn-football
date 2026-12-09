@@ -208,12 +208,16 @@ relying on a part):
 - `Side.score` is None before kick-off (`status == "scheduled"`). While a match is
   `in_progress` it is ESPN's live score. For `postponed`, `cancelled`, `abandoned` and `unknown`
   it is whatever ESPN sends: don't rely on it.
-- `Match.half_time` and `full_time` are None when either side's score is. For matches before
-  ESPN had per-half scores they are counted from the goals, so they are only as complete as
-  ESPN's goal list.
-- `full_time` is after 90 minutes, `after_extra_time` after 120 (None without extra time) and
-  `penalties` the shoot-out (None without one); `finish` says which (`regular`, `extra_time`,
-  `penalties`), and is None until the match is `final`.
+- `Match.half_time`, `full_time` and `after_extra_time` are None until that stage is over, and
+  when ESPN's data can't establish them. They come from ESPN's per-period scores when those add
+  up to the score, else from the goals when they account for every goal (ESPN has no per-period
+  scores for older matches, and some goal lists are incomplete). A finished match's `full_time`
+  is its final score when there was no extra time, even without its goals.
+- `full_time` is after 90 minutes, `after_extra_time` after 120 and `penalties` the shoot-out
+  (None without one). Extra time and a shoot-out are independent: a match can go straight from
+  90 minutes to penalties, and `after_extra_time` is None when there was no extra time or ESPN
+  can't say whether there was. `finish` says how a match ended (`regular`, `extra_time`,
+  `penalties`), and is None until it is `final`.
 - `Fixture.attendance` and `venue` are None when ESPN doesn't give them.
 
 ### Competitions

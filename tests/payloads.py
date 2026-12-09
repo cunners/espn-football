@@ -24,8 +24,13 @@ def team(team_id: str, name: str, logos: bool = True) -> dict[str, Any]:
     return data
 
 
-def status(name: str = "STATUS_FULL_TIME", state: str = "post") -> dict[str, Any]:
-    return {"type": {"name": name, "state": state, "completed": state == "post"}}
+def status(
+    name: str = "STATUS_FULL_TIME", state: str = "post", period: int | None = None
+) -> dict[str, Any]:
+    found: dict[str, Any] = {"type": {"name": name, "state": state, "completed": state == "post"}}
+    if period is not None:
+        found["period"] = period
+    return found
 
 
 def competitor(
@@ -81,6 +86,7 @@ def match_details(
     away_shootout: float | None = None,
     state: str = "post",
     status_name: str = "STATUS_FULL_TIME",
+    period: int | None = None,
     season_name: str = "2026-27 English League Championship, Regular Season",
     slug: str = "eng.2",
     key_events: list[dict[str, Any]] | None = None,
@@ -98,7 +104,7 @@ def match_details(
                 {
                     "id": "9001",
                     "date": "2026-10-03T14:00Z",
-                    "status": status(status_name, state),
+                    "status": status(status_name, state, period),
                     "notes": notes or [],
                     "competitors": [
                         competitor(
