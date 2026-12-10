@@ -6,7 +6,7 @@ Each `get_*` method returns ESPN's JSON as it is, for any use; the methods witho
 
 import logging
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from importlib.metadata import PackageNotFoundError, version
 from types import TracebackType
@@ -39,7 +39,8 @@ ALL = "all"
 whichever competition it's in."""
 
 PLAYS_PAGE = 1000
-"""Plays asked for a page at a time; ESPN allows up to 1,000."""
+"""Plays asked for a page at a time; ESPN allows up to 1,000. Above that it gives pages of 25
+without saying so (checked with 2,000 and 5,000)."""
 PLAYS_MAX_PAGES = 10
 """The most pages of plays read for one match: 10,000 plays. The most found in 262 recent
 matches was 1,805, so this is several times any real match, and a wrong page count from ESPN
@@ -236,24 +237,61 @@ class ESPNFootball:
     def get_plays(self, event_id: str, league: str = ALL) -> dict[str, Any]:
         """A match's play-by-play as ESPN supplies it, from its core API, all pages: plays such
         as passes, shots, tackles and fouls with their minute and players, where ESPN has them.
-        `{"count": n, "items": [...]}`."""
+        `{"count": n, "items": [...]}`, `count` being ESPN's count, checked against the plays read.
+
+        The pages must agree: each the page asked for (`pageIndex`), no play twice (by `id`), no
+        empty page before the last (`pageCount`), and as many plays as ESPN counts. A page without
+        `pageCount` or `count` (or with null) keeps the last ones known; a later page may raise
+        them but not lower them. If the pages don't agree (plays added between pages of a live
+        match, say), they're read once more from the start; if they still don't,
+        `ESPNFootballParseError` is raised, never a partial or doubled list."""
         url = f"{CORE_URL}/{league}/events/{event_id}/competitions/{event_id}/plays"
+        try:
+            return self._plays(url)
+        except _PagesDisagreeError as error:
+            log.info("Reading %s again: %s", url, error)
+        try:
+            return self._plays(url)
+        except _PagesDisagreeError as error:
+            raise ESPNFootballParseError(f"plays: {error}, twice in a row") from None
+
+    def _plays(self, url: str) -> dict[str, Any]:
+        """Every page of plays, once; `_PagesDisagreeError` when the pages don't agree."""
         items: list[Any] = []
-        page, pages = 1, 1
-        while page <= pages:
+        ids: set[str] = set()
+        count: int | None = None
+        pages: int | None = None
+        page = 1
+        while page <= (pages or 1):
             payload = self._get(url, {"limit": str(PLAYS_PAGE), "page": str(page)})
             found = payload.get("items")
             if found is not None and not isinstance(found, list):
                 raise ESPNFootballParseError(f"plays: 'items' isn't a list: {found!r:.60}")
-            if not found:
-                break  # an empty page: nothing after it
-            items.extend(found)
-            pages = whole_number(payload.get("pageCount"), "plays pageCount") or 1
-            if pages > PLAYS_MAX_PAGES:
+            pages = _total(payload, "pageCount", pages, page)
+            if pages is not None and pages > PLAYS_MAX_PAGES:
                 raise ESPNFootballParseError(
                     f"plays: pageCount {pages!r:.20} is more than {PLAYS_MAX_PAGES} pages"
                 )
+            index = whole_number(payload.get("pageIndex"), "plays pageIndex")
+            if index is not None and index != page:
+                raise _PagesDisagreeError(f"asked for page {page}, ESPN sent page {index}")
+            count = _total(payload, "count", count, page)
+            if not found:
+                if page < (pages or 1):
+                    raise _PagesDisagreeError(f"page {page} of {pages} is empty")
+                break
+            for item in found:
+                play_id = item.get("id") if isinstance(item, Mapping) else None
+                if play_id is not None:
+                    if str(play_id) in ids:
+                        raise _PagesDisagreeError(
+                            f"play {str(play_id)!r:.30} came again on page {page}"
+                        )
+                    ids.add(str(play_id))
+            items.extend(found)
             page += 1
+        if count is not None and count != len(items):
+            raise _PagesDisagreeError(f"ESPN counts {count} plays, {len(items)} were read")
         return {"count": len(items), "items": items}
 
     # Parsed into the typed models
@@ -289,6 +327,23 @@ class ESPNFootball:
 
     def _part(self, event_id: str, part: MatchPart, league: str) -> Any:
         return self.get_match_details(event_id, league).get(part)
+
+
+def _total(payload: Mapping[str, Any], field: str, known: int | None, page: int) -> int | None:
+    """A plays total (`count`, `pageCount`) from this page: the last one known when this page
+    leaves it out or sends null; `_PagesDisagreeError` when it's lower than an earlier page's
+    (higher is fine: a live match gains plays)."""
+    total = whole_number(payload.get(field), f"plays {field}")
+    if total is None:
+        return known
+    if known is not None and total < known:
+        raise _PagesDisagreeError(f"page {page} has {field} {total}, an earlier page {known}")
+    return total
+
+
+class _PagesDisagreeError(Exception):
+    """The pages of plays didn't agree with each other: they're read again, then raised as
+    `ESPNFootballParseError`."""
 
 
 def _season(season: int | None) -> dict[str, str]:

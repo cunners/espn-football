@@ -161,7 +161,7 @@ part each. Each method is one request: to have several parts from one request, u
 | `get_match_article(event_id, league="all")` | `ARTICLE` | ESPN's match report |
 | `get_broadcasts(event_id, league="all")` | `BROADCASTS` | where it was shown |
 | `get_videos(event_id, league="all")` | `VIDEOS` | highlight videos |
-| `get_plays(event_id, league="all")` | | the play-by-play ESPN supplies, from its core API, all pages: plays such as passes, shots, tackles and fouls with their minute and players, where ESPN has them. `{"count": n, "items": [...]}` |
+| `get_plays(event_id, league="all")` | | the play-by-play ESPN supplies, from its core API, all pages: plays such as passes, shots, tackles and fouls with their minute and players, where ESPN has them. `{"count": n, "items": [...]}`, `count` being ESPN's, checked against the plays read |
 
 ### Parsed
 
@@ -270,10 +270,18 @@ attendance of infinity (`1e309` in ESPN's JSON decodes to it) is unreadable, so 
 are read exactly, however large.
 
 The client methods that read ESPN's JSON themselves keep the same promise: a scoreboard whose
-`events` isn't a list, or plays whose `items` isn't a list or whose `pageCount` isn't a whole
-number, raise `ESPNFootballParseError`. `get_plays` stops at an empty page and reads at most
+`events` isn't a list, or plays whose `items` isn't a list or whose `pageCount`, `pageIndex` or
+`count` isn't a whole number, raise `ESPNFootballParseError`. `get_plays` reads at most
 `PLAYS_MAX_PAGES` (10) pages, 10,000 plays: the most found in 262 recent matches was 1,805. A
 wrong page count can't make it ask without end.
+
+`get_plays` checks that the pages agree: each is the page asked for (`pageIndex`), no play comes
+twice (by `id`), no page before the last (`pageCount`) is empty, and there are as many plays as
+ESPN counts (`count`). A page that leaves out `pageCount` or `count`, or sends null, keeps the
+last ones known; a later page may raise them (a live match gains plays) but not lower them. If the
+pages don't agree, which can happen while plays are added to a live match, it reads them all once
+more; if they still don't, it raises `ESPNFootballParseError` rather than return a partial or
+doubled list.
 
 ## Develop
 
