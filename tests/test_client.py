@@ -219,11 +219,142 @@ def test_a_page_count_too_large_for_a_float_still_meets_the_page_cap() -> None:
         client(lambda request: httpx.Response(200, text=text)).get_plays("1")
 
 
-def test_plays_stop_at_an_empty_page() -> None:
-    seen: list[httpx.URL] = []
-    plays = recording(seen, {"items": [], "pageCount": 5}).get_plays("1")
-    assert plays == {"count": 0, "items": []}
-    assert len(seen) == 1
+def serving(*payloads: dict[str, Any]) -> tuple[ESPNFootball, list[int]]:
+    """A client answering each request with the next payload (the last one again after that),
+    recording the pages asked for."""
+    asked: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(int(request.url.params["page"]))
+        return httpx.Response(200, json=payloads[min(len(asked), len(payloads)) - 1])
+
+    return client(handler), asked
+
+
+def plays_page(index: int, ids: range, count: int = 5, pages: int = 3) -> dict[str, Any]:
+    """A page of plays as ESPN sends one (its `$ref` left out)."""
+    items = [{"id": str(n), "text": "Throw In"} for n in ids]
+    return {"count": count, "pageIndex": index, "pageSize": 2, "pageCount": pages, "items": items}
+
+
+PAGE_1, PAGE_2, PAGE_3 = (
+    plays_page(1, range(0, 2)),
+    plays_page(2, range(2, 4)),
+    plays_page(3, range(4, 5)),
+)
+
+
+def test_plays_read_every_page_and_keep_espns_count() -> None:
+    espn, asked = serving(PAGE_1, PAGE_2, PAGE_3)
+    plays = espn.get_plays("1")
+    assert plays["count"] == 5
+    assert [play["id"] for play in plays["items"]] == ["0", "1", "2", "3", "4"]
+    assert asked == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    ("second", "why"),
+    [
+        (PAGE_1, "asked for page 2, ESPN sent page 1"),
+        (plays_page(2, range(1, 3)), "play '1' came again on page 2"),
+        (plays_page(2, range(0)), "page 2 of 3 is empty"),
+    ],
+    ids=["repeated page", "repeated play", "empty page before the last"],
+)
+def test_pages_that_dont_agree_are_read_again_then_an_error(
+    second: dict[str, Any], why: str
+) -> None:
+    espn, asked = serving(PAGE_1, second, PAGE_1, second)
+    with pytest.raises(ESPNFootballParseError, match=f"plays: {why}, twice in a row"):
+        espn.get_plays("1")
+    assert asked == [1, 2, 1, 2]
+
+
+def without(page: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    """`page` with each field set to its value, or left out when the value is `...`."""
+    changed = {**page, **fields}
+    return {key: value for key, value in changed.items() if value is not ...}
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        without(PAGE_2, pageCount=..., count=None),
+        without(PAGE_2, pageCount=None, count=...),
+        without(PAGE_2, pageCount=..., count=...),
+    ],
+    ids=["no pageCount, null count", "null pageCount, no count", "neither"],
+)
+def test_a_page_without_totals_keeps_the_last_ones_known(second: dict[str, Any]) -> None:
+    espn, asked = serving(PAGE_1, second, PAGE_3)
+    plays = espn.get_plays("1")
+    assert [play["id"] for play in plays["items"]] == ["0", "1", "2", "3", "4"]
+    assert asked == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    ("second", "why"),
+    [
+        (plays_page(2, range(2, 4), count=4, pages=2), "page 2 has pageCount 2, an earlier page 3"),
+        (plays_page(2, range(2, 4), count=4), "page 2 has count 4, an earlier page 5"),
+    ],
+    ids=["lower pageCount", "lower count"],
+)
+def test_lower_totals_on_a_later_page_are_read_again_then_an_error(
+    second: dict[str, Any], why: str
+) -> None:
+    espn, asked = serving(PAGE_1, second, PAGE_1, second)
+    with pytest.raises(ESPNFootballParseError, match=f"plays: {why}, twice in a row"):
+        espn.get_plays("1")
+    assert asked == [1, 2, 1, 2]
+
+
+def test_lower_totals_once_are_read_again() -> None:
+    espn, asked = serving(
+        PAGE_1, plays_page(2, range(2, 4), count=4, pages=2), PAGE_1, PAGE_2, PAGE_3
+    )
+    assert espn.get_plays("1")["count"] == 5
+    assert asked == [1, 2, 1, 2, 3]
+
+
+def test_fewer_plays_than_espn_counts_is_an_error() -> None:
+    espn, asked = serving(plays_page(1, range(1), count=1805, pages=1))
+    with pytest.raises(ESPNFootballParseError, match="ESPN counts 1805 plays, 1 were read"):
+        espn.get_plays("1")
+    assert asked == [1, 1]
+
+
+def test_pages_that_disagree_once_are_read_again() -> None:
+    espn, asked = serving(PAGE_1, PAGE_1, PAGE_1, PAGE_2, PAGE_3)
+    assert espn.get_plays("1")["count"] == 5
+    assert asked == [1, 2, 1, 2, 3]
+
+
+def test_a_live_match_can_gain_plays_between_pages() -> None:
+    espn, _ = serving(
+        plays_page(1, range(0, 2), count=3, pages=2), plays_page(2, range(2, 4), count=4, pages=2)
+    )
+    assert espn.get_plays("1")["count"] == 4
+
+
+def test_plays_without_ids_or_espns_page_fields_are_read() -> None:
+    espn, asked = serving({"items": [{"text": "Foul"}, {"text": "Foul"}]})
+    assert espn.get_plays("1") == {"count": 2, "items": [{"text": "Foul"}, {"text": "Foul"}]}
+    assert asked == [1]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"count": 0, "pageIndex": 1, "pageSize": 1000, "pageCount": 0, "items": []},
+        {"count": 0, "pageIndex": 1, "pageSize": 1000, "pageCount": 1, "items": []},
+        {"items": []},
+    ],
+)
+def test_a_match_without_plays_is_an_empty_list(payload: dict[str, Any]) -> None:
+    espn, asked = serving(payload)
+    assert espn.get_plays("1") == {"count": 0, "items": []}
+    assert asked == [1]
 
 
 def test_json_nested_too_deep_to_decode_is_a_parse_error() -> None:
@@ -252,7 +383,7 @@ def test_wrong_arguments_raise_value_or_type_errors() -> None:
 @pytest.mark.parametrize(
     "value", [None, 42, "x", {}, [None], [7], float("inf"), 10**9, 10**400, "9" * 400, True]
 )
-@pytest.mark.parametrize("field", ["events", "items", "pageCount"])
+@pytest.mark.parametrize("field", ["events", "items", "pageCount", "pageIndex", "count"])
 def test_client_reads_of_espn_s_json_give_data_or_espn_errors(field: str, value: object) -> None:
     payload = {"events": [], "items": [{"id": "1"}], "pageCount": 1} | {field: value}
     text = json.dumps(payload)  # as ESPN would send it: infinity as `Infinity`

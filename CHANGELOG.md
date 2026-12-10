@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 (2026-12-10)
+
+- `get_plays` checks that ESPN's pages agree, and its `count` is ESPN's. A page repeated by ESPN was added again (duplicate plays), an empty page before the advertised last ended the list early (a partial list), and `count` was the number read whatever ESPN counted, all without an error. Now a page must be the one asked for (`pageIndex`), no play may come twice (by `id`), no page before `pageCount` may be empty, a page without `pageCount` or `count` (or with null) keeps the last ones known instead of ending the list early, a later page may not lower them, and the plays must number ESPN's `count`; if not, the plays are read once more, then `ESPNFootballParseError` is raised. ESPN's plays carry these fields (checked on 671401: `count` 207, `pageIndex` 1–3 in pages of 100, 207 distinct ids).
+
 ## 0.3.1 (2026-12-09)
 
 - Retries honour the response's `Retry-After` header (seconds or an HTTP date): a 429 with `Retry-After: 30` was retried after 1 s. Without the header, or with one that can't be read, the wait is 1 s, 2 s, 4 s… up to `MAX_RETRY_WAIT` (60 s) as before. Leading zeros are allowed (`000030` is 30 s). A `Retry-After` longer than `MAX_RETRY_WAIT` raises the response's error at once (`ESPNFootballTooManyRequestsError` for a 429) instead of retrying sooner than asked.
